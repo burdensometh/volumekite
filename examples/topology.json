@@ -1,0 +1,18 @@
+{
+  "nodes": [
+    {"name": "worker-a", "zone": "east"},
+    {"name": "worker-b", "zone": "east"},
+    {"name": "worker-c", "zone": "west"}
+  ],
+  "pools": [
+    {"name": "east", "zone": "east", "bytes": 65536},
+    {"name": "west", "zone": "west", "bytes": 65536}
+  ],
+  "classes": [
+    {"name": "fast", "mode": "WaitForConsumer", "reclaim": "Delete", "zones": ["east"], "provision": true},
+    {"name": "keep", "mode": "Immediate", "reclaim": "Retain", "zones": ["west"], "provision": true}
+  ],
+  "staticVolumes": [
+    {"name": "ready", "class": "fast", "pool": "east", "bytes": 4096}
+  ]
+}
