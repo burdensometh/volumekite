@@ -17,6 +17,7 @@ func NewState() *State {
 		Claims:            make(map[string]Claim),
 		Volumes:           make(map[string]Volume),
 		Reservations:      make(map[string]Reservation),
+		Groups:            make(map[string]GroupIntent),
 		StaticIntents:     make(map[string]StaticIntent),
 		Attachments:       make(map[string]Attachment),
 		AttachIntents:     make(map[string]AttachIntent),
@@ -42,6 +43,19 @@ func (s *State) Clone() *State {
 	out.Claims = maps.Clone(s.Claims)
 	out.Volumes = maps.Clone(s.Volumes)
 	out.Reservations = maps.Clone(s.Reservations)
+	out.Groups = maps.Clone(s.Groups)
+	for name, group := range out.Groups {
+		group.Members = slices.Clone(group.Members)
+		for i := range group.Members {
+			group.Members[i].Reservation = out.Groups[name].Members[i].Reservation
+		}
+		if group.Receipt != nil {
+			receipt := *group.Receipt
+			receipt.Bindings = slices.Clone(group.Receipt.Bindings)
+			group.Receipt = &receipt
+		}
+		out.Groups[name] = group
+	}
 	out.StaticIntents = maps.Clone(s.StaticIntents)
 	out.Attachments = maps.Clone(s.Attachments)
 	out.AttachIntents = maps.Clone(s.AttachIntents)
@@ -88,6 +102,23 @@ func (s *State) PublishBinding(claim Claim, volume Volume) {
 	}
 }
 
+// GroupMember returns the group and member record for a grouped claim.
+func (s *State) GroupMember(claim string) (GroupIntent, GroupMember, bool) {
+	for _, group := range s.Groups {
+		for _, member := range group.Members {
+			if member.Claim == claim {
+				return group, member, true
+			}
+		}
+	}
+	return GroupIntent{}, GroupMember{}, false
+}
+
+func (s *State) groupMember(claim string) (GroupMember, bool) {
+	_, member, ok := s.GroupMember(claim)
+	return member, ok
+}
+
 func (s *State) EventsAfter(revision uint64) ([]Event, bool) {
 	if len(s.Events) == 0 {
 		return []Event{}, false
@@ -127,6 +158,15 @@ func (s *State) PoolUsage() (map[string]PoolUsage, error) {
 	for _, reservation := range s.Reservations {
 		if err := charge(usage, reservation.Pool, reservation.Bytes, true); err != nil {
 			return nil, err
+		}
+	}
+	for _, group := range s.Groups {
+		for _, member := range group.Members {
+			if member.State == GroupPending {
+				if err := charge(usage, group.Pool, member.Bytes, true); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	for _, intent := range s.StaticIntents {

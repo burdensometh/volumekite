@@ -54,6 +54,14 @@ go test -run '^$' -bench 'Benchmark(StaticPlacement|CapacityView|AttachedRead)$'
 - `Delete` removes device files and returns pool capacity. The controller keeps binding and operation receipts for lookup. `Retain` leaves the device, its bytes and its capacity charge in place. Released attachments are fenced for both policies.
 - The controller serializes lifecycle mutations and waits for admitted I/O to drain before mutation. A workspace has one controller owner. Startup resumes committed pending intents. The recovery route also permits operator-driven retries. Recovery can report an individual device failure while continuing other pending operations.
 
+## Grouped dynamic provisioning
+
+A group is a batch of pending claims that all use one dynamic storage class and share a single zone. Submitting `PUT /v1/groups/{name}` with the claim names admits the whole batch in one transaction: the controller resolves one pool whose free bytes cover the group's combined demand, moves every member to `Reserved` with its own device identity (`d-<claim serial>`), and charges the total demand as reservations before any file is created. If no single pool in the zone can hold the total, the request fails with a `capacity` conflict and reserves nothing; a group is never split across pools or partially admitted.
+
+Each member owns its own device and binding. `POST /v1/groups/{name}/fulfill` creates devices one at a time and publishes each binding together with its attachable volume in the same transaction, so a bound member is immediately attachable. The group receipt lists every per-claim binding and becomes visible when the last member completes.
+
+Fulfillment is resumable and idempotent under the same group id. A retry (including an automatic startup recovery) skips members that already have a binding and repeats only the unfinished device actions; a device creation is keyed by its create key, so replaying an interrupted member returns the same receipt. Bindings outside the group are never touched. Grouped claims are excluded from the single-claim background queue and from single-claim consumer/release mutations while the group is still reserving; once fulfilled, an individual member can be released through the normal reclaim route and is retained in the group's receipt for completeness.
+
 ## HTTP routes
 
 Writes accepting objects use `application/json`. A path name can also be included in the body if it agrees with the path. A successful binary write returns 204. Request failures have a structured code and message. All paths below are under `/v1`.
@@ -65,6 +73,9 @@ Writes accepting objects use `application/json`. A path name can also be include
 | `PUT /classes/{name}` | Register a class with binding mode, reclaim policy, provision flag and optional zones |
 | `PUT /static-volumes/{name}` | Register a managed static device using class, pool and bytes |
 | `PUT /claims/{name}` | Submit class and requested bytes |
+| `PUT /v1/groups/{name}` | Submit a batch of same-class dynamic claims reserved as one group |
+| `POST /v1/groups/{name}/fulfill` | Fulfill a group, creating only the devices not yet bound |
+| `GET /v1/groups`, `GET /v1/groups/{name}` | List groups or inspect one group's members, phase and receipt |
 | `PUT /claims/{name}/consumer` | Set the consumer node |
 | `GET /claims`, `GET /claims/{name}`, `GET /claims/{name}/plan` | Read claim state and preview placement |
 | `POST /claims/{name}/reconcile`, `POST /claims/{name}/release` | Advance one claim or start and complete reclaim |
@@ -90,4 +101,4 @@ The controller writes `state.v1.json` atomically. Device directories under `devi
 
 The first command decodes the native v1 file. The second compares the stopped ledger and device tree and distinguishes legal intermediate states from mismatches. It takes a shared lock and fails if a controller owns the workspace.
 
-The server accepts a repeatable fixture control `-fault point:occurrence:error|exit`. For example, `-fault driver.after.create:1:exit` exits with code 86 after the first real device creation. Checkpoints include `driver.before.create`, `driver.after.attach`, `driver.after.delete`, and `ledger.before.attach.publish`. An error action returns a recoverable error and leaves any already durable facts intact. Configure these switches only for isolated fixture workspaces.
+The server accepts a repeatable fixture control `-fault point:occurrence:error|exit`. For example, `-fault driver.after.create:1:exit` exits with code 86 after the first real device creation. Checkpoints include `driver.before.create`, `driver.after.attach`, `driver.after.delete`, and `ledger.before.attach.publish`. Grouped provisioning adds the `ledger.before.group.reserve`, `ledger.before.group.binding` and `ledger.before.group.publish` checkpoints, which let a fixture interrupt a group mid-fulfillment and confirm a same-id retry resumes only the unfinished members. An error action returns a recoverable error and leaves any already durable facts intact. Configure these switches only for isolated fixture workspaces.

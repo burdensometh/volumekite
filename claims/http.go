@@ -50,6 +50,10 @@ func (a *API) routes() {
 	a.mux.HandleFunc("POST /v1/claims/{name}/release", withName(a.controller.Release))
 	a.mux.HandleFunc("GET /v1/claims/{name}/binding", withName(a.controller.Binding))
 	a.mux.HandleFunc("GET /v1/claims/{name}/reclaim", withName(a.controller.Reclaim))
+	a.mux.HandleFunc("GET /v1/groups", query(a.controller.Groups))
+	a.mux.HandleFunc("PUT /v1/groups/{name}", inputNamed(a.controller.SubmitGroup, groupName))
+	a.mux.HandleFunc("POST /v1/groups/{name}/fulfill", withName(a.controller.FulfillGroup))
+	a.mux.HandleFunc("GET /v1/groups/{name}", withName(a.controller.Group))
 	a.mux.HandleFunc("GET /v1/volumes", query(a.controller.Volumes))
 	a.mux.HandleFunc("GET /v1/volumes/{name}", withName(a.controller.Volume))
 	a.mux.HandleFunc("POST /v1/volumes/{name}/attach", withInput(a.controller.Attach))
@@ -122,6 +126,10 @@ func staticName(x *ledger.StaticSpec, name string) error {
 }
 
 func claimName(x *ledger.ClaimSpec, name string) error {
+	return pathName(&x.Name, name)
+}
+
+func groupName(x *GroupSpec, name string) error {
 	return pathName(&x.Name, name)
 }
 

@@ -54,6 +54,13 @@ func (c *Controller) recover() (Cycle, error) {
 		err := c.provision.Complete(name)
 		result.record("reservation", name, "", err)
 	}
+	for _, name := range slices.Sorted(maps.Keys(snapshot.Groups)) {
+		if snapshot.Groups[name].Phase == ledger.GroupFulfilled {
+			continue
+		}
+		_, err := c.provision.CompleteGroup(name)
+		result.record("group", name, "", err)
+	}
 	for _, id := range slices.Sorted(maps.Keys(snapshot.AttachIntents)) {
 		_, err := c.attach.Complete(id)
 		result.record("attachment", id, "", err)

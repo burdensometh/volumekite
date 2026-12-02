@@ -44,6 +44,20 @@ const (
 	Released  ClaimPhase = "Released"
 )
 
+type GroupPhase string
+
+const (
+	GroupReserving GroupPhase = "Reserving"
+	GroupFulfilled GroupPhase = "Fulfilled"
+)
+
+type GroupState string
+
+const (
+	GroupPending GroupState = "Pending"
+	GroupBound   GroupState = "Bound"
+)
+
 type VolumePhase string
 
 const (
@@ -94,6 +108,33 @@ type Claim struct {
 	Revision uint64     `json:"revision"`
 	Volume   string     `json:"volume,omitempty"`
 	Reason   string     `json:"reason,omitempty"`
+	Group    string     `json:"group,omitempty"`
+}
+
+// GroupIntent is the durable record of a batch of dynamic claims that share
+// one storage class and are reserved together against a single zone. Every
+// member owns its own reservation (and therefore its own device), while the
+// group's total demand is admitted against one pool in a single transaction.
+type GroupIntent struct {
+	Name    string        `json:"name"`
+	Class   string        `json:"class"`
+	Pool    string        `json:"pool"`
+	Zone    string        `json:"zone"`
+	Total   int64         `json:"total"`
+	Phase   GroupPhase    `json:"phase"`
+	Members []GroupMember `json:"members"`
+	// Released retains members whose claim has been released, so the group
+	// receipt stays complete while its live membership shrinks.
+	Released []GroupMember `json:"released,omitempty"`
+	Receipt  *GroupReceipt `json:"receipt,omitempty"`
+}
+
+type GroupMember struct {
+	Claim       string      `json:"claim"`
+	Volume      string      `json:"volume"`
+	Bytes       int64       `json:"bytes"`
+	State       GroupState  `json:"state"`
+	Reservation Reservation `json:"reservation,omitempty"`
 }
 
 type StaticSpec struct {
@@ -189,6 +230,26 @@ type BindingReceipt struct {
 	Revision  uint64 `json:"revision"`
 }
 
+// GroupReceipt is published together with the group's binding receipts. Each
+// entry references the per-claim binding receipt that makes the volume
+// attachable, so callers see the group receipt and attachable state together.
+type GroupReceipt struct {
+	Group    string      `json:"group"`
+	Class    string      `json:"class"`
+	Pool     string      `json:"pool"`
+	Zone     string      `json:"zone"`
+	Total    int64       `json:"total"`
+	Bindings []GroupBind `json:"bindings"`
+	Revision uint64      `json:"revision"`
+}
+
+type GroupBind struct {
+	Claim  string `json:"claim"`
+	Volume string `json:"volume"`
+	Device string `json:"device"`
+	Bytes  int64  `json:"bytes"`
+}
+
 type ReclaimReceipt struct {
 	Claim    string        `json:"claim"`
 	Volume   string        `json:"volume,omitempty"`
@@ -215,6 +276,7 @@ type State struct {
 	Claims            map[string]Claim            `json:"claims"`
 	Volumes           map[string]Volume           `json:"volumes"`
 	Reservations      map[string]Reservation      `json:"reservations"`
+	Groups            map[string]GroupIntent      `json:"groups"`
 	StaticIntents     map[string]StaticIntent     `json:"staticIntents"`
 	Attachments       map[string]Attachment       `json:"attachments"`
 	AttachIntents     map[string]AttachIntent     `json:"attachIntents"`

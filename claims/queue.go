@@ -66,6 +66,9 @@ func (c *Controller) SelectConsumer(name, node string) (ledger.Claim, error) {
 	if existing.Phase == ledger.Released || existing.Phase == ledger.Releasing {
 		return ledger.Claim{}, conflict("claim %q is being released or already released", name)
 	}
+	if existing.Group != "" {
+		return ledger.Claim{}, conflict("grouped claim %q is managed by group %q", name, existing.Group)
+	}
 	if existing.Consumer == node {
 		return existing, nil
 	}
@@ -116,13 +119,27 @@ type ReconcileResult struct {
 
 func (c *Controller) reconcile(name string) (ReconcileResult, error) {
 	var current ledger.Claim
-	var request placement.Request
-	var decision placement.Decision
-	err := c.store.Inspect(func(s *ledger.State) error {
+	if err := c.store.Inspect(func(s *ledger.State) error {
 		current = s.Claims[name]
 		if current.Name == "" {
 			return missing("claim", name)
 		}
+		return nil
+	}); err != nil {
+		return ReconcileResult{}, err
+	}
+	// Grouped claims advance through their group so the whole batch shares one
+	// reservation and one fulfillment boundary.
+	if current.Group != "" {
+		if _, err := c.provision.CompleteGroup(current.Group); err != nil {
+			return ReconcileResult{}, err
+		}
+		claim, err := c.Claim(name)
+		return ReconcileResult{Claim: claim}, err
+	}
+	var request placement.Request
+	var decision placement.Decision
+	err := c.store.Inspect(func(s *ledger.State) error {
 		if current.Phase != ledger.Pending {
 			return nil
 		}
@@ -186,7 +203,9 @@ func (c *Controller) recordWait(current ledger.Claim, reason placement.Reason) e
 func pendingInOrder(s *ledger.State) []ledger.Claim {
 	queued := make([]ledger.Claim, 0)
 	for _, claim := range s.Claims {
-		if claim.Phase == ledger.Pending {
+		// Grouped claims are advanced together through their group, never by
+		// the single-claim queue.
+		if claim.Phase == ledger.Pending && claim.Group == "" {
 			queued = append(queued, claim)
 		}
 	}

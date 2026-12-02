@@ -43,6 +43,16 @@ func (c *Controller) Plan(name string) (PlanResult, error) {
 		case ledger.Pending:
 			return c.planPending(s, pending, &result)
 		case ledger.Reserved:
+			if pending.Group != "" {
+				_, member, ok := s.GroupMember(pending.Name)
+				if !ok {
+					return missing("group membership", pending.Name)
+				}
+				r := member.Reservation
+				result.Action, result.Volume = "ResumeGroupProvision", r.Volume
+				result.Pool, result.Zone, result.VolumeBytes = r.Pool, r.Zone, r.Bytes
+				return nil
+			}
 			r := s.Reservations[name]
 			result.Action, result.Volume = "ResumeProvision", r.Volume
 			result.Pool, result.Zone, result.VolumeBytes = r.Pool, r.Zone, r.Bytes

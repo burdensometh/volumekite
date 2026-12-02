@@ -101,6 +101,18 @@ func (m *Manager) CompleteRelease(name string) (ledger.ReclaimReceipt, error) {
 		s.ReleaseReceipts[name] = released
 		delete(s.Attachments, v.ID)
 		delete(s.Reclaims, name)
+		if c.Group != "" {
+			if group, ok := s.Groups[c.Group]; ok {
+				for i, member := range group.Members {
+					if member.Claim == name {
+						group.Released = append(group.Released, member)
+						group.Members = append(group.Members[:i], group.Members[i+1:]...)
+						s.Groups[c.Group] = group
+						break
+					}
+				}
+			}
+		}
 		return nil
 	})
 	if err != nil {

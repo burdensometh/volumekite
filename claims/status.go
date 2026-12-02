@@ -31,6 +31,8 @@ type Status struct {
 	Volumes       int          `json:"volumes"`
 	Pending       int          `json:"pending"`
 	Reservations  int          `json:"reservations"`
+	Groups        int          `json:"groups"`
+	GroupPending  int          `json:"groupPending"`
 	Registrations int          `json:"registrations"`
 	Attaching     int          `json:"attaching"`
 	Reclaiming    int          `json:"reclaiming"`
@@ -194,6 +196,7 @@ func (c *Controller) Status() (Status, error) {
 			Claims:        len(s.Claims),
 			Volumes:       len(s.Volumes),
 			Reservations:  len(s.Reservations),
+			Groups:        len(s.Groups),
 			Registrations: len(s.StaticIntents),
 			Attaching:     len(s.AttachIntents),
 			Reclaiming:    len(s.Reclaims),
@@ -202,6 +205,11 @@ func (c *Controller) Status() (Status, error) {
 		for _, claim := range s.Claims {
 			if claim.Phase == ledger.Pending {
 				result.Pending++
+			}
+		}
+		for _, group := range s.Groups {
+			if group.Phase == ledger.GroupReserving {
+				result.GroupPending++
 			}
 		}
 		for id := range s.Attachments {

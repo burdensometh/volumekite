@@ -73,6 +73,13 @@ func expectations(s *ledger.State) map[string]expectation {
 	for _, r := range s.Reservations {
 		result[r.Volume] = expectation{bytes: r.Bytes, present: true, missing: true, stage: "provisioning"}
 	}
+	for _, group := range s.Groups {
+		for _, member := range group.Members {
+			if member.State == ledger.GroupPending {
+				result[member.Volume] = expectation{bytes: member.Bytes, present: true, missing: true, stage: "group-provisioning"}
+			}
+		}
+	}
 	for id, pending := range s.StaticIntents {
 		result[id] = expectation{bytes: pending.Spec.Bytes, present: true, missing: true, stage: "registering"}
 	}

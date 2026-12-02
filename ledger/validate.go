@@ -15,14 +15,14 @@ func (s *State) Validate() error {
 		return invalid("unsupported ledger version %d", s.Version)
 	}
 	if s.Nodes == nil || s.Pools == nil || s.Classes == nil || s.Claims == nil ||
-		s.Volumes == nil || s.Reservations == nil || s.StaticIntents == nil ||
+		s.Volumes == nil || s.Reservations == nil || s.Groups == nil || s.StaticIntents == nil ||
 		s.Attachments == nil || s.AttachIntents == nil || s.Epochs == nil ||
 		s.Reclaims == nil || s.DeviceReceipts == nil || s.Bindings == nil ||
 		s.ReleaseReceipts == nil || s.AttachmentChanges == nil || s.Events == nil {
 		return invalid("v1 collections are required")
 	}
 	for _, check := range []func() error{
-		s.validateTopology, s.validateClaims, s.validateVolumes,
+		s.validateTopology, s.validateClaims, s.validateGroups, s.validateVolumes,
 		s.validateOperations, s.validateAttachments, s.validateReceipts, s.validateAttachmentChanges, s.validateEvents,
 	} {
 		if err := check(); err != nil {
@@ -72,6 +72,11 @@ func (s *State) validateClaims() error {
 				return invalid("claim %q has an invalid consumer", key)
 			}
 		}
+		if c.Group != "" {
+			if _, ok := s.Groups[c.Group]; !ok {
+				return invalid("claim %q belongs to unknown group %q", key, c.Group)
+			}
+		}
 		if err := s.validateClaimLinks(c); err != nil {
 			return err
 		}
@@ -79,19 +84,116 @@ func (s *State) validateClaims() error {
 	return nil
 }
 
+func (s *State) validateGroups() error {
+	for name, group := range s.Groups {
+		class, ok := s.Classes[group.Class]
+		pool, poolOK := s.Pools[group.Pool]
+		if !ok || !poolOK || !class.Provision || !ClassAllows(class, group.Zone) ||
+			pool.Zone != group.Zone || len(group.Members) == 0 || group.Total <= 0 {
+			return invalid("bad group %q", name)
+		}
+		if group.Name != name {
+			return invalid("group key %q disagrees with its name", name)
+		}
+		var total int64
+		seen := make(map[string]bool, len(group.Members))
+		for _, member := range group.Members {
+			c, ok := s.Claims[member.Claim]
+			if !ok || seen[member.Claim] || c.Group != name || c.Class != group.Class {
+				return invalid("bad group %q membership", name)
+			}
+			seen[member.Claim] = true
+			id := "d-" + strconv.FormatUint(c.Serial, 10)
+			if member.Volume != id || !ValidBytes(member.Bytes) || member.Bytes != c.Bytes {
+				return invalid("bad group %q member %q", name, member.Claim)
+			}
+			r := member.Reservation
+			if r.Claim != member.Claim || r.Volume != id || r.Pool != group.Pool || r.Zone != group.Zone ||
+				r.Bytes != member.Bytes || r.Class != group.Class || r.Reclaim != class.Reclaim ||
+				r.Key != "create-"+id {
+				return invalid("bad group %q reservation for %q", name, member.Claim)
+			}
+			if member.State == GroupPending {
+				if c.Phase != Reserved || s.Volumes[id].ID != "" || s.Reservations[member.Claim].Key != "" ||
+					(c.Consumer != "" && s.Nodes[c.Consumer].Zone != group.Zone) {
+					return invalid("pending group member %q has inconsistent claim state", member.Claim)
+				}
+			} else {
+				v := s.Volumes[id]
+				// A bound member may be mid-release while its reclaim intent runs.
+				if member.State != GroupBound || (c.Phase != Bound && c.Phase != Releasing) ||
+					c.Volume != id || v.ID != id || v.Pool != group.Pool || v.Source != Dynamic {
+					return invalid("bound group member %q has inconsistent claim state", member.Claim)
+				}
+			}
+			total += member.Bytes
+		}
+		for _, member := range group.Released {
+			c, ok := s.Claims[member.Claim]
+			if !ok || c.Group != name || (c.Phase != Released && c.Phase != Releasing) ||
+				member.State != GroupBound {
+				return invalid("released group member %q has inconsistent state", member.Claim)
+			}
+			seen[member.Claim] = true
+			total += member.Bytes
+		}
+		if total != group.Total {
+			return invalid("group %q total disagrees with its members", name)
+		}
+		switch group.Phase {
+		case GroupReserving:
+			if group.Receipt != nil {
+				return invalid("reserving group %q must not carry a receipt", name)
+			}
+		case GroupFulfilled:
+			receipt := group.Receipt
+			liveAndReleased := len(group.Members) + len(group.Released)
+			if receipt == nil || receipt.Group != name || receipt.Revision == 0 ||
+				receipt.Revision > s.Revision || receipt.Pool != group.Pool || receipt.Zone != group.Zone ||
+				receipt.Total != group.Total || len(receipt.Bindings) != liveAndReleased {
+				return invalid("group %q has a bad receipt", name)
+			}
+			boundByClaim := make(map[string]GroupBind, len(receipt.Bindings))
+			for _, bind := range receipt.Bindings {
+				boundByClaim[bind.Claim] = bind
+			}
+			for _, member := range group.Members {
+				if member.State != GroupBound {
+					return invalid("fulfilled group %q still has a pending member", name)
+				}
+				bind, ok := boundByClaim[member.Claim]
+				if !ok || bind.Volume != member.Volume || bind.Bytes != member.Bytes ||
+					s.Bindings[member.Claim].Device != bind.Device {
+					return invalid("group %q receipt disagrees with binding %q", name, member.Claim)
+				}
+			}
+			for _, member := range group.Released {
+				bind, ok := boundByClaim[member.Claim]
+				if !ok || bind.Volume != member.Volume {
+					return invalid("group %q receipt lost released member %q", name, member.Claim)
+				}
+			}
+		default:
+			return invalid("unknown group phase on %q", name)
+		}
+	}
+	return nil
+}
+
 func (s *State) validateClaimLinks(c Claim) error {
 	_, reserved := s.Reservations[c.Name]
+	_, grouped := s.groupMember(c.Name)
 	_, reclaiming := s.Reclaims[c.Name]
 	_, bound := s.Bindings[c.Name]
 	_, released := s.ReleaseReceipts[c.Name]
 	v := s.Volumes[c.Volume]
 	switch c.Phase {
 	case Pending:
-		if c.Volume != "" || reserved || bound || reclaiming || released {
+		if c.Volume != "" || reserved || grouped || bound || reclaiming || released {
 			return invalid("pending claim %q has unexpected links", c.Name)
 		}
 	case Reserved:
-		if c.Volume != "" || !reserved || bound || reclaiming || released {
+		if c.Volume != "" || bound || reclaiming || released || (reserved == grouped) {
 			return invalid("reserved claim %q has unexpected links", c.Name)
 		}
 	case Bound:

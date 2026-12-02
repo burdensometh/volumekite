@@ -91,6 +91,11 @@ func (c *Controller) Release(name string) (ledger.ReclaimReceipt, error) {
 	if err != nil {
 		return ledger.ReclaimReceipt{}, err
 	}
+	// A still-reserving group is an atomic unit; its members can only be
+	// released after the group has fulfilled and published their bindings.
+	if claim.Group != "" && claim.Phase == ledger.Reserved {
+		return ledger.ReclaimReceipt{}, conflict("claim %q is reserved by in-progress group %q; fulfill the group first", name, claim.Group)
+	}
 	if claim.Phase == ledger.Released || claim.Phase == ledger.Releasing {
 		return c.provision.CompleteRelease(name)
 	}
