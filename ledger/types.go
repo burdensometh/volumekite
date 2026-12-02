@@ -11,6 +11,20 @@ import (
 const Version = 1
 const MaxDeviceBytes int64 = 1 << 40
 
+// BlockSize is the unit of physical accounting. A thin volume reserves pool
+// capacity one block at a time and only for blocks that hold written data.
+const BlockSize int64 = 4096
+
+// BlocksFor returns the number of accounting blocks covering size bytes.
+func BlocksFor(size int64) int64 {
+	return (size + BlockSize - 1) / BlockSize
+}
+
+// AllocatedBlocks converts a physical byte charge into whole blocks.
+func AllocatedBlocks(bytes int64) int64 {
+	return bytes / BlockSize
+}
+
 var (
 	ErrInvalid     = errors.New("invalid")
 	ErrNotFound    = errors.New("not found")
@@ -78,6 +92,9 @@ type StorageClass struct {
 	Reclaim   ReclaimPolicy `json:"reclaim"`
 	Zones     []string      `json:"zones,omitempty"`
 	Provision bool          `json:"provision"`
+	// Thin volumes may declare a logical size larger than their physical
+	// charge; pool capacity is consumed block by block as writes arrive.
+	Thin bool `json:"thin,omitempty"`
 }
 
 type ClaimSpec struct {
@@ -115,6 +132,33 @@ type Volume struct {
 	Claim     string        `json:"claim,omitempty"`
 	Device    string        `json:"device"`
 	CreateKey string        `json:"createKey"`
+	// Thin distinguishes logically oversubscribed volumes from the original
+	// thick-provisioned volumes, which keep their full-size accounting.
+	Thin bool `json:"thin,omitempty"`
+	// AllocatedBytes is the physical pool charge of a thin volume: the
+	// blocks actually written and still referenced. It is always zero for
+	// thick volumes and never exceeds Bytes rounded up to a block.
+	AllocatedBytes int64 `json:"allocatedBytes,omitempty"`
+	// AllocatedBlockNumbers is the sorted list of blocks behind the charge.
+	// It is the ledger-side decision truth for first-write races, kept in
+	// lockstep with the driver allocation bitmap.
+	AllocatedBlockNumbers []int64 `json:"allocatedBlockNumbers,omitempty"`
+}
+
+// LogicalBytes is the size exposed to workloads.
+func (v Volume) LogicalBytes() int64 { return v.Bytes }
+
+// PhysicalBytes is the capacity actually charged to the backing pool.
+func (v Volume) PhysicalBytes() int64 {
+	if v.Thin {
+		return v.AllocatedBytes
+	}
+	return v.Bytes
+}
+
+// MaxAllocatedBytes is the largest possible physical charge for the volume.
+func (v Volume) MaxAllocatedBytes() int64 {
+	return BlocksFor(v.Bytes) * BlockSize
 }
 
 type Reservation struct {
@@ -127,6 +171,9 @@ type Reservation struct {
 	Zone          string        `json:"zone"`
 	Bytes         int64         `json:"bytes"`
 	Reclaim       ReclaimPolicy `json:"reclaim"`
+	// Thin reservations hold no physical capacity; the field makes the
+	// reservation's accounting mode explicit across a restart.
+	Thin bool `json:"thin,omitempty"`
 }
 
 type StaticIntent struct {
@@ -134,6 +181,7 @@ type StaticIntent struct {
 	Spec    StaticSpec    `json:"spec"`
 	Zone    string        `json:"zone"`
 	Reclaim ReclaimPolicy `json:"reclaim"`
+	Thin    bool          `json:"thin,omitempty"`
 }
 
 type Attachment struct {
@@ -187,6 +235,10 @@ type BindingReceipt struct {
 	Source    Source `json:"source"`
 	CreateKey string `json:"createKey"`
 	Revision  uint64 `json:"revision"`
+	Thin      bool   `json:"thin,omitempty"`
+	// AllocatedBytes reports the physical charge at bind time (zero for a
+	// freshly provisioned thin volume) while Bytes stays the logical size.
+	AllocatedBytes int64 `json:"allocatedBytes,omitempty"`
 }
 
 type ReclaimReceipt struct {

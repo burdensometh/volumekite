@@ -56,6 +56,7 @@ func (a *API) routes() {
 	a.mux.HandleFunc("POST /v1/volumes/{name}/detach", withInput(a.controller.Detach))
 	a.mux.HandleFunc("GET /v1/volumes/{name}/data", a.read)
 	a.mux.HandleFunc("PUT /v1/volumes/{name}/data", a.write)
+	a.mux.HandleFunc("POST /v1/volumes/{name}/trim", a.trim)
 	a.mux.HandleFunc("GET /v1/device-receipts/{name}", withName(a.controller.DeviceReceipt))
 	a.mux.HandleFunc("POST /v1/tick", query(a.controller.Tick))
 	a.mux.HandleFunc("POST /v1/recover", query(a.controller.Recover))
@@ -228,6 +229,30 @@ func (a *API) write(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *API) trim(w http.ResponseWriter, r *http.Request) {
+	session, err := credential(r)
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	offset, err := requiredInt(r, "offset", 64)
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	length, err := requiredInt(r, "length", 32)
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	receipt, err := a.controller.Trim(r.PathValue("name"), session, offset, length)
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	reply(w, receipt, nil)
 }
 
 func requiredInt(r *http.Request, key string, bits int) (int64, error) {

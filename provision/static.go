@@ -53,6 +53,7 @@ func (m *Manager) Register(spec ledger.StaticSpec) (ledger.Volume, error) {
 			Spec:    spec,
 			Zone:    pool.Zone,
 			Reclaim: class.Reclaim,
+			Thin:    class.Thin,
 		}
 		return nil
 	})
@@ -75,7 +76,7 @@ func (m *Manager) CompleteStatic(id string) (ledger.Volume, error) {
 	}
 	receipt, err := m.device.Create(driver.CreateRequest{
 		Key:    intent.Key,
-		Layout: driver.Layout{ID: id, Bytes: intent.Spec.Bytes},
+		Layout: driver.Layout{ID: id, Bytes: intent.Spec.Bytes, Thin: intent.Thin},
 	})
 	if err != nil {
 		return ledger.Volume{}, fmt.Errorf("create static device %s: %w", id, err)
@@ -91,6 +92,7 @@ func (m *Manager) CompleteStatic(id string) (ledger.Volume, error) {
 		Reclaim:   intent.Reclaim,
 		Phase:     ledger.Available,
 		CreateKey: receipt.Key,
+		Thin:      intent.Thin,
 	}
 	err = m.store.Update("static.publish", id, func(s *ledger.State) error {
 		if s.StaticIntents[id] != intent {

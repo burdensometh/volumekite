@@ -22,6 +22,12 @@ type VolumeStatus struct {
 	Active    *AttachmentStatus `json:"active,omitempty"`
 	Pending   string            `json:"pending,omitempty"`
 	NextEpoch uint64            `json:"nextEpoch,omitempty"`
+	// Thin summaries mirror the volume so operators can see logical
+	// oversubscription next to the real physical charge.
+	Thin            bool  `json:"thin,omitempty"`
+	LogicalBytes    int64 `json:"logicalBytes,omitempty"`
+	AllocatedBytes  int64 `json:"allocatedBytes,omitempty"`
+	AllocatedBlocks int64 `json:"allocatedBlocks,omitempty"`
 }
 
 type Status struct {
@@ -86,7 +92,14 @@ func (c *Controller) Volume(id string) (VolumeStatus, error) {
 }
 
 func volumeStatus(s *ledger.State, id string) VolumeStatus {
-	result := VolumeStatus{Volume: s.Volumes[id]}
+	v := s.Volumes[id]
+	result := VolumeStatus{Volume: v}
+	if v.Thin {
+		result.Thin = true
+		result.LogicalBytes = v.Bytes
+		result.AllocatedBytes = v.AllocatedBytes
+		result.AllocatedBlocks = ledger.AllocatedBlocks(v.AllocatedBytes)
+	}
 	if active := s.Attachments[id]; !active.Empty() && result.Volume.Phase == ledger.Allocated && s.AttachIntents[id].Key == "" {
 		result.Active = &AttachmentStatus{
 			Volume:    active.Volume,

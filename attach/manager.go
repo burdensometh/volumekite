@@ -104,12 +104,8 @@ func (m *Manager) target(id, nodeName string) (ledger.Volume, ledger.Attachment,
 }
 
 func (m *Manager) beginConnect(v ledger.Volume, previous ledger.Attachment, node string) error {
-	layout, err := m.device.Describe(v.Device)
-	if err != nil {
-		return fmt.Errorf("describe attach device: %w", err)
-	}
-	if layout != (driver.Layout{ID: v.Device, Bytes: v.Bytes}) {
-		return fmt.Errorf("%w: device layout no longer matches volume %q", ledger.ErrConflict, v.ID)
+	if err := m.AssertThinLayout(v); err != nil {
+		return err
 	}
 	var entropy [24]byte
 	if _, err := rand.Read(entropy[:]); err != nil {
@@ -117,7 +113,9 @@ func (m *Manager) beginConnect(v ledger.Volume, previous ledger.Attachment, node
 	}
 	token := hex.EncodeToString(entropy[:])
 	return m.store.Update("attach.begin", v.ID, func(s *ledger.State) error {
-		if s.Attachments[v.ID] != previous || s.AttachIntents[v.ID].Key != "" || s.Volumes[v.ID] != v {
+		live := s.Volumes[v.ID]
+		if s.Attachments[v.ID] != previous || s.AttachIntents[v.ID].Key != "" ||
+			live.ID == "" || live.Phase != v.Phase || live.Bytes != v.Bytes || live.Thin != v.Thin {
 			return fmt.Errorf("%w: attach precondition changed", ledger.ErrConflict)
 		}
 		if s.Epochs[v.ID] == math.MaxUint64 {

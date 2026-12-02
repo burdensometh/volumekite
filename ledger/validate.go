@@ -136,6 +136,29 @@ func (s *State) validateVolumes() error {
 		default:
 			return invalid("volume %q has an unknown source", id)
 		}
+		if !v.Thin && (v.AllocatedBytes != 0 || len(v.AllocatedBlockNumbers) != 0) {
+			return invalid("thick volume %q must not carry a thin allocation charge", id)
+		}
+		if v.Thin {
+			if v.AllocatedBytes < 0 || v.AllocatedBytes%BlockSize != 0 ||
+				v.AllocatedBytes > v.MaxAllocatedBytes() {
+				return invalid("thin volume %q has an out-of-range allocation", id)
+			}
+			if v.AllocatedBytes != int64(len(v.AllocatedBlockNumbers))*BlockSize {
+				return invalid("thin volume %q block list disagrees with its charge", id)
+			}
+			maxBlock := BlocksFor(v.Bytes)
+			seen := make(map[int64]struct{}, len(v.AllocatedBlockNumbers))
+			for _, block := range v.AllocatedBlockNumbers {
+				if block < 0 || block >= maxBlock {
+					return invalid("thin volume %q references block %d outside its layout", id, block)
+				}
+				if _, dup := seen[block]; dup {
+					return invalid("thin volume %q lists block %d twice", id, block)
+				}
+				seen[block] = struct{}{}
+			}
+		}
 		expected := DeviceReceipt{Key: v.CreateKey, Action: "Create", Device: v.Device, Bytes: v.Bytes}
 		if v.CreateKey != "create-"+v.ID || s.DeviceReceipts[v.CreateKey] != expected {
 			return invalid("volume %q has no matching create receipt", id)
@@ -154,11 +177,19 @@ func (s *State) validateVolumes() error {
 				return invalid("volume %q is outside claim consumer zone", id)
 			}
 			binding := s.Bindings[claim.Name]
+			// AllocatedBytes on the receipt is the bind-time snapshot; the
+			// live volume charge moves with every write and TRIM, so it is
+			// validated separately rather than compared for equality here.
 			if binding != (BindingReceipt{
 				Claim: claim.Name, Volume: id, Device: v.Device, Pool: v.Pool,
-				Zone: v.Zone, Bytes: v.Bytes, Source: v.Source, CreateKey: v.CreateKey, Revision: binding.Revision,
+				Zone: v.Zone, Bytes: v.Bytes, Source: v.Source, CreateKey: v.CreateKey,
+				Revision: binding.Revision, Thin: v.Thin, AllocatedBytes: binding.AllocatedBytes,
 			}) || binding.Revision == 0 || binding.Revision > claim.Revision {
 				return invalid("bad binding receipt for volume %q", id)
+			}
+			if binding.AllocatedBytes < 0 || binding.AllocatedBytes%BlockSize != 0 ||
+				binding.AllocatedBytes > v.MaxAllocatedBytes() {
+				return invalid("binding receipt for %q records an invalid allocation", id)
 			}
 			if v.Phase == Retained && v.Reclaim != Retain || v.Phase == Deleted && v.Reclaim != Delete {
 				return invalid("volume %q has phase inconsistent with its reclaim policy", id)
@@ -180,7 +211,8 @@ func (s *State) validateOperations() error {
 			c.Phase != Reserved || r.Claim != name || r.ClaimRevision != c.Revision ||
 			r.Bytes != c.Bytes || c.Class != r.Class || class.Reclaim != r.Reclaim ||
 			pool.Zone != r.Zone || r.Volume != id || r.Key != "create-"+id ||
-			s.Volumes[id].ID != "" || (c.Consumer != "" && s.Nodes[c.Consumer].Zone != r.Zone) {
+			s.Volumes[id].ID != "" || (c.Consumer != "" && s.Nodes[c.Consumer].Zone != r.Zone) ||
+			r.Thin != class.Thin {
 			return invalid("bad reservation for %q", name)
 		}
 	}
@@ -190,7 +222,8 @@ func (s *State) validateOperations() error {
 		class := s.Classes[spec.Class]
 		if !ok || class.Name == "" || !ClassAllows(class, intent.Zone) || intent.Zone != pool.Zone ||
 			!ValidName(spec.Name) || id != "s-"+spec.Name || intent.Key != "create-"+id ||
-			!ValidBytes(spec.Bytes) || intent.Reclaim != class.Reclaim || s.Volumes[id].ID != "" {
+			!ValidBytes(spec.Bytes) || intent.Reclaim != class.Reclaim || s.Volumes[id].ID != "" ||
+			intent.Thin != class.Thin {
 			return invalid("bad registration intent for %q", id)
 		}
 	}

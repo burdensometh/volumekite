@@ -12,13 +12,14 @@ import (
 	"volumekite/ledger"
 )
 
-var driverOperations = []string{"create", "attach", "detach", "delete", "read", "write"}
+var driverOperations = []string{"create", "attach", "detach", "delete", "read", "write", "trim"}
 
 var transactions = []string{
 	"node.create", "pool.create", "class.create", "static.reserve", "static.publish",
 	"claim.submit", "claim.consumer", "claim.wait", "reservation.create",
 	"binding.static", "binding.dynamic", "attach.begin", "detach.begin", "attach.publish",
-	"reclaim.begin", "reclaim.publish",
+	"reclaim.begin", "reclaim.publish", "thin.reserve", "thin.refund", "thin.trim",
+	"thin.reconcile",
 }
 
 type faultSpec struct {

@@ -19,6 +19,7 @@ type PlanResult struct {
 	Reason         placement.Reason  `json:"reason,omitempty"`
 	RequestedBytes int64             `json:"requestedBytes"`
 	VolumeBytes    int64             `json:"volumeBytes,omitempty"`
+	Thin           bool              `json:"thin,omitempty"`
 	StaticExamined int               `json:"staticExamined"`
 	PoolsExamined  int               `json:"poolsExamined"`
 }
@@ -38,6 +39,7 @@ func (c *Controller) Plan(name string) (PlanResult, error) {
 			Class:          pending.Class,
 			Consumer:       pending.Consumer,
 			RequestedBytes: pending.Bytes,
+			Thin:           s.Classes[pending.Class].Thin,
 		}
 		switch pending.Phase {
 		case ledger.Pending:

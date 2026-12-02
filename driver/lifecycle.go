@@ -58,6 +58,13 @@ func (d *Local) createFiles(dir string, layout Layout) error {
 	if err := createData(filepath.Join(stage, dataFile), layout.Bytes); err != nil {
 		return err
 	}
+	if layout.Thin {
+		capacityBlocks := ledger.BlocksFor(layout.Bytes)
+		bitmap := encodeBitmap(map[int64]struct{}{}, capacityBlocks)
+		if err := os.WriteFile(filepath.Join(stage, bitmapFile), bitmap, 0600); err != nil {
+			return err
+		}
+	}
 	if err := writeJSON(stage, layoutFile, layout); err != nil {
 		return err
 	}
@@ -136,5 +143,6 @@ func (d *Local) deleteFiles(dir, id string) error {
 	if err := os.RemoveAll(trash); err != nil {
 		return err
 	}
+	d.dropAllocation(id)
 	return syncDir(d.directory)
 }

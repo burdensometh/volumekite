@@ -41,6 +41,12 @@ func (s *State) Clone() *State {
 	}
 	out.Claims = maps.Clone(s.Claims)
 	out.Volumes = maps.Clone(s.Volumes)
+	// Volume values carry a thin block slice that transactions replace;
+	// deep-copy it so a cloned snapshot never shares a backing array.
+	for id, volume := range out.Volumes {
+		volume.AllocatedBlockNumbers = slices.Clone(volume.AllocatedBlockNumbers)
+		out.Volumes[id] = volume
+	}
 	out.Reservations = maps.Clone(s.Reservations)
 	out.StaticIntents = maps.Clone(s.StaticIntents)
 	out.Attachments = maps.Clone(s.Attachments)
@@ -76,15 +82,17 @@ func (s *State) PublishBinding(claim Claim, volume Volume) {
 	s.Claims[claim.Name] = claim
 	s.Volumes[volume.ID] = volume
 	s.Bindings[claim.Name] = BindingReceipt{
-		Claim:     claim.Name,
-		Volume:    volume.ID,
-		Device:    volume.Device,
-		Pool:      volume.Pool,
-		Zone:      volume.Zone,
-		Bytes:     volume.Bytes,
-		Source:    volume.Source,
-		CreateKey: volume.CreateKey,
-		Revision:  s.Revision,
+		Claim:          claim.Name,
+		Volume:         volume.ID,
+		Device:         volume.Device,
+		Pool:           volume.Pool,
+		Zone:           volume.Zone,
+		Bytes:          volume.Bytes,
+		Source:         volume.Source,
+		CreateKey:      volume.CreateKey,
+		Revision:       s.Revision,
+		Thin:           volume.Thin,
+		AllocatedBytes: volume.AllocatedBytes,
 	}
 }
 
@@ -110,6 +118,10 @@ type PoolUsage struct {
 	Used     int64 `json:"used"`
 	Reserved int64 `json:"reserved"`
 	Free     int64 `json:"free"`
+	// Logical is the sum of logical sizes of every occupying volume and
+	// reservation, including thin oversubscription. It can exceed the
+	// physical pool Bytes; Used, Reserved and Free can never.
+	Logical int64 `json:"logical"`
 }
 
 func (s *State) PoolUsage() (map[string]PoolUsage, error) {
@@ -119,27 +131,45 @@ func (s *State) PoolUsage() (map[string]PoolUsage, error) {
 	}
 	for _, volume := range s.Volumes {
 		if volume.OccupiesPool() {
-			if err := charge(usage, volume.Pool, volume.Bytes, false); err != nil {
+			if err := charge(usage, volume.Pool, volume.PhysicalBytes(), false); err != nil {
 				return nil, err
 			}
+			usage[volume.Pool] = addLogical(usage[volume.Pool], volume.Bytes)
 		}
 	}
 	for _, reservation := range s.Reservations {
-		if err := charge(usage, reservation.Pool, reservation.Bytes, true); err != nil {
+		// Thin reservations commit logical size only; physical blocks are
+		// charged when the first writes land.
+		physical := reservation.Bytes
+		if reservation.Thin {
+			physical = 0
+		}
+		if err := charge(usage, reservation.Pool, physical, true); err != nil {
 			return nil, err
 		}
+		usage[reservation.Pool] = addLogical(usage[reservation.Pool], reservation.Bytes)
 	}
 	for _, intent := range s.StaticIntents {
-		if err := charge(usage, intent.Spec.Pool, intent.Spec.Bytes, true); err != nil {
+		physical := intent.Spec.Bytes
+		if intent.Thin {
+			physical = 0
+		}
+		if err := charge(usage, intent.Spec.Pool, physical, true); err != nil {
 			return nil, err
 		}
+		usage[intent.Spec.Pool] = addLogical(usage[intent.Spec.Pool], intent.Spec.Bytes)
 	}
 	return usage, nil
 }
 
+func addLogical(pool PoolUsage, amount int64) PoolUsage {
+	pool.Logical += amount
+	return pool
+}
+
 func charge(usage map[string]PoolUsage, name string, amount int64, reserved bool) error {
 	pool, ok := usage[name]
-	if !ok || !ValidBytes(amount) {
+	if !ok || amount < 0 || amount > MaxDeviceBytes {
 		return fmt.Errorf("%w: invalid charge to pool %q", ErrInvalid, name)
 	}
 	if amount > pool.Free {

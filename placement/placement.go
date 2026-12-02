@@ -59,7 +59,18 @@ func (Planner) Choose(state *ledger.State, req Request) (Decision, error) {
 	var best ledger.PoolUsage
 	for _, pool := range usage {
 		result.PoolsExamined++
-		if !zoneMatches(req, pool.Zone) || pool.Free < req.Bytes {
+		if !zoneMatches(req, pool.Zone) {
+			continue
+		}
+		// Thin volumes oversubscribe logically: the pool only needs one
+		// free block so real capacity is not invented, while the full
+		// logical size must not be reserved up front. Thick claims still
+		// require the whole size in free physical bytes.
+		required := req.Bytes
+		if req.Class.Thin {
+			required = ledger.BlockSize
+		}
+		if pool.Free < required {
 			continue
 		}
 		if best.Name == "" || preferPool(pool, best) {
@@ -92,7 +103,8 @@ func chooseStatic(volumes map[string]ledger.Volume, req Request) Decision {
 
 func StaticMatches(v ledger.Volume, req Request) bool {
 	return v.Source == ledger.Static && v.Phase == ledger.Available &&
-		v.Class == req.Class.Name && v.Bytes >= req.Bytes && zoneMatches(req, v.Zone)
+		v.Class == req.Class.Name && v.Thin == req.Class.Thin &&
+		v.Bytes >= req.Bytes && zoneMatches(req, v.Zone)
 }
 
 func zoneMatches(req Request, zone string) bool {

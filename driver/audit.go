@@ -19,11 +19,13 @@ type Finding struct {
 }
 
 type Observation struct {
-	Device        string    `json:"device"`
-	ExpectedBytes int64     `json:"expectedBytes"`
-	Present       bool      `json:"present"`
-	Physical      *FileInfo `json:"physical,omitempty"`
-	Stage         string    `json:"stage"`
+	Device         string    `json:"device"`
+	ExpectedBytes  int64     `json:"expectedBytes"`
+	Thin           bool      `json:"thin,omitempty"`
+	ExpectedBlocks int64     `json:"expectedAllocatedBlocks,omitempty"`
+	Present        bool      `json:"present"`
+	Physical       *FileInfo `json:"physical,omitempty"`
+	Stage          string    `json:"stage"`
 }
 
 type AuditReport struct {
@@ -34,13 +36,15 @@ type AuditReport struct {
 }
 
 type expectation struct {
-	bytes     int64
-	first     Access
-	second    Access
-	alternate bool
-	missing   bool
-	present   bool
-	stage     string
+	bytes          int64
+	thin           bool
+	allocatedBytes int64
+	first          Access
+	second         Access
+	alternate      bool
+	missing        bool
+	present        bool
+	stage          string
 }
 
 func Audit(directory string, state *ledger.State) (AuditReport, error) {
@@ -88,7 +92,10 @@ func expectedVolume(s *ledger.State, v ledger.Volume) expectation {
 	if a.Empty() {
 		old.Epoch = s.Epochs[v.ID]
 	}
-	ex := expectation{bytes: v.Bytes, first: old, present: true, stage: string(v.Phase)}
+	ex := expectation{
+		bytes: v.Bytes, thin: v.Thin, allocatedBytes: v.AllocatedBytes,
+		first: old, present: true, stage: string(v.Phase),
+	}
 	if intent, ok := s.AttachIntents[v.ID]; ok {
 		ex.alternate = true
 		ex.stage = string(intent.Action)
@@ -115,7 +122,10 @@ func expectedVolume(s *ledger.State, v ledger.Volume) expectation {
 }
 
 func (r *AuditReport) inspect(d *Local, id string, ex expectation) {
-	row := Observation{Device: id, ExpectedBytes: ex.bytes, Stage: ex.stage}
+	row := Observation{
+		Device: id, ExpectedBytes: ex.bytes, Thin: ex.thin,
+		ExpectedBlocks: ledger.AllocatedBlocks(ex.allocatedBytes), Stage: ex.stage,
+	}
 	defer func() {
 		r.Observations = append(r.Observations, row)
 	}()
@@ -142,6 +152,14 @@ func (r *AuditReport) inspect(d *Local, id string, ex expectation) {
 	row.Physical = &info
 	if info.Layout.Bytes != ex.bytes {
 		r.add(id, "capacity_mismatch", fmt.Sprintf("device has %d bytes, expected %d", info.Layout.Bytes, ex.bytes))
+	}
+	if info.Layout.Thin != ex.thin {
+		r.add(id, "provisioning_mismatch", fmt.Sprintf("device thin=%v, ledger thin=%v", info.Layout.Thin, ex.thin))
+	}
+	if ex.thin && int64(len(info.Allocated))*ledger.BlockSize != ex.allocatedBytes {
+		r.add(id, "allocation_mismatch", fmt.Sprintf(
+			"device charges %d blocks, ledger records %d bytes",
+			len(info.Allocated), ex.allocatedBytes))
 	}
 	if info.Access != ex.first && (!ex.alternate || info.Access != ex.second) {
 		r.add(id, "attachment_mismatch", fmt.Sprintf("device marker is %+v; expected ledger frontier %s", info.Access, ex.stage))

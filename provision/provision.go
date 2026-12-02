@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"volumekite/attach"
 	"volumekite/driver"
 	"volumekite/ledger"
 	"volumekite/placement"
@@ -12,10 +13,11 @@ import (
 type Manager struct {
 	store  *ledger.Store
 	device driver.Device
+	attach *attach.Manager
 }
 
-func New(store *ledger.Store, device driver.Device) *Manager {
-	return &Manager{store: store, device: device}
+func New(store *ledger.Store, device driver.Device, attachments *attach.Manager) *Manager {
+	return &Manager{store: store, device: device, attach: attachments}
 }
 
 func (m *Manager) BindStatic(name string, req placement.Request, decision placement.Decision, revision uint64) error {
@@ -28,7 +30,10 @@ func (m *Manager) BindStatic(name string, req placement.Request, decision placem
 	}
 	return m.store.Update("binding.static", name, func(s *ledger.State) error {
 		c := s.Claims[name]
-		if c.Phase != ledger.Pending || c.Revision != revision || s.Volumes[volume.ID] != volume {
+		live := s.Volumes[volume.ID]
+		if c.Phase != ledger.Pending || c.Revision != revision ||
+			live.ID == "" || live.Phase != volume.Phase || live.Bytes != volume.Bytes ||
+			live.Thin != volume.Thin || live.AllocatedBytes != volume.AllocatedBytes {
 			return fmt.Errorf("%w: static binding preconditions changed", ledger.ErrConflict)
 		}
 		s.PublishBinding(c, volume)
@@ -47,12 +52,8 @@ func (m *Manager) volumeForBinding(id string) (ledger.Volume, error) {
 	if volume.ID == "" {
 		return ledger.Volume{}, fmt.Errorf("%w: volume %q", ledger.ErrNotFound, id)
 	}
-	layout, err := m.device.Describe(volume.Device)
-	if err != nil {
-		return ledger.Volume{}, fmt.Errorf("inspect static volume %s: %w", id, err)
-	}
-	if layout != (driver.Layout{ID: volume.Device, Bytes: volume.Bytes}) {
-		return ledger.Volume{}, fmt.Errorf("%w: static volume %q has a different device", ledger.ErrConflict, id)
+	if err := m.attach.AssertThinLayout(volume); err != nil {
+		return ledger.Volume{}, err
 	}
 	return volume, nil
 }
@@ -82,6 +83,7 @@ func (m *Manager) Reserve(name string, req placement.Request, decision placement
 			Zone:          pool.Zone,
 			Bytes:         req.Bytes,
 			Reclaim:       req.Class.Reclaim,
+			Thin:          req.Class.Thin,
 		}
 		return nil
 	})
@@ -100,7 +102,7 @@ func (m *Manager) Complete(name string) error {
 	}
 	receipt, err := m.device.Create(driver.CreateRequest{
 		Key:    r.Key,
-		Layout: driver.Layout{ID: r.Volume, Bytes: r.Bytes},
+		Layout: driver.Layout{ID: r.Volume, Bytes: r.Bytes, Thin: r.Thin},
 	})
 	if err != nil {
 		return fmt.Errorf("create device for claim %s: %w", name, err)
@@ -123,6 +125,7 @@ func (m *Manager) Complete(name string) error {
 			Source:    ledger.Dynamic,
 			Reclaim:   r.Reclaim,
 			CreateKey: r.Key,
+			Thin:      r.Thin,
 		}
 		s.PublishBinding(s.Claims[name], v)
 		return nil

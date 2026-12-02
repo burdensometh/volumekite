@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,17 +20,21 @@ const (
 	layoutFile       = "layout.json"
 	dataFile         = "data.bin"
 	markerFile       = "attachment.json"
+	bitmapFile       = "allocation.bitmap"
 )
 
 type Local struct {
 	directory    string
 	hook         ledger.Hook
 	locks        [64]sync.Mutex
+	bitmaps      sync.Map // device ID -> *allocation
 	descriptions atomic.Uint64
 	reads        atomic.Uint64
 	writes       atomic.Uint64
 	bytesRead    atomic.Uint64
 	bytesWritten atomic.Uint64
+	thinWrites   atomic.Uint64
+	trims        atomic.Uint64
 }
 
 var _ Device = (*Local)(nil)
@@ -72,6 +77,8 @@ func (d *Local) Stats() Stats {
 		Writes:       d.writes.Load(),
 		BytesRead:    d.bytesRead.Load(),
 		BytesWritten: d.bytesWritten.Load(),
+		ThinWrites:   d.thinWrites.Load(),
+		Trims:        d.trims.Load(),
 	}
 }
 
@@ -108,6 +115,16 @@ func (d *Local) describe(dir, id string) (Layout, error) {
 	}
 	if !info.Mode().IsRegular() || info.Size() != layout.Bytes {
 		return Layout{}, fmt.Errorf("%w: data file for %q disagrees with its layout", ledger.ErrConflict, id)
+	}
+	if layout.Thin {
+		if _, err := d.loadAllocation(dir, layout); err != nil {
+			return Layout{}, err
+		}
+	} else if _, err := os.Lstat(filepath.Join(dir, bitmapFile)); !errors.Is(err, fs.ErrNotExist) {
+		if err != nil {
+			return Layout{}, err
+		}
+		return Layout{}, fmt.Errorf("%w: thick device %q must not carry an allocation bitmap", ledger.ErrConflict, id)
 	}
 	return layout, nil
 }
@@ -154,7 +171,15 @@ func (d *Local) inspect(id string) (FileInfo, error) {
 	if err != nil {
 		return FileInfo{}, err
 	}
-	return FileInfo{Layout: layout, Access: marker}, nil
+	item := FileInfo{Layout: layout, Access: marker}
+	if layout.Thin {
+		blocks, err := d.loadAllocation(path, layout)
+		if err != nil {
+			return FileInfo{}, err
+		}
+		item.Allocated = blocks.List()
+	}
+	return item, nil
 }
 
 func readJSON(path string, dest any) error {

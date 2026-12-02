@@ -20,12 +20,16 @@ type Options struct {
 
 type Controller struct {
 	gate      sync.RWMutex
+	path      string
 	store     *ledger.Store
 	local     *driver.Local
 	provision *provision.Manager
 	attach    *attach.Manager
 	planner   placement.Planner
 }
+
+// statePath exposes the workspace directory for quiescent physical audits.
+func (c *Controller) statePath() string { return c.path }
 
 func Open(path string, options Options) (*Controller, error) {
 	store, err := ledger.Open(path, ledger.StoreOptions{Clock: options.Clock, Hook: options.Hook})
@@ -37,12 +41,19 @@ func Open(path string, options Options) (*Controller, error) {
 		store.Close()
 		return nil, err
 	}
-	return &Controller{
+	attachments := attach.New(store, local)
+	c := &Controller{
+		path:      path,
 		store:     store,
 		local:     local,
-		provision: provision.New(store, local),
-		attach:    attach.New(store, local),
-	}, nil
+		provision: provision.New(store, local, attachments),
+		attach:    attachments,
+	}
+	if err := c.reconcileThinOnOpen(); err != nil {
+		store.Close()
+		return nil, err
+	}
+	return c, nil
 }
 
 func (c *Controller) Close() error {
@@ -73,9 +84,27 @@ func (c *Controller) Read(volume string, session attach.Credential, offset int64
 }
 
 func (c *Controller) Write(volume string, session attach.Credential, offset int64, data []byte) error {
+	// Thin writes mutate pool accounting, so unlike thick passthrough I/O
+	// they take the lifecycle gate: planning the new blocks and reserving
+	// their pool capacity form one serialized decision.
+	c.gate.Lock()
+	defer c.gate.Unlock()
+	return c.attach.Write(volume, session, offset, data)
+}
+
+func (c *Controller) Trim(volume string, session attach.Credential, offset, length int64) (attach.TrimReceipt, error) {
 	c.gate.RLock()
 	defer c.gate.RUnlock()
-	return c.attach.Write(volume, session, offset, data)
+	return c.attach.Trim(volume, session, offset, length)
+}
+
+// reconcileThinOnOpen makes the ledger physical charges match the device
+// allocation bitmaps before the controller admits any workload. It only
+// shrinks charges for blocks a device cannot prove, which is the safe side
+// of every reserve-before-write crash window.
+func (c *Controller) reconcileThinOnOpen() error {
+	_, err := c.attach.ReconcileThinVolumes()
+	return err
 }
 
 func (c *Controller) RegisterStatic(spec ledger.StaticSpec) (ledger.Volume, error) {
