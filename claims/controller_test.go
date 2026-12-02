@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -250,6 +251,220 @@ func TestAttachAndReclaimCheckpoints(t *testing.T) {
 	}
 	if receipt := must(c.Reclaim("delete"))(t); !receipt.Deleted || !receipt.Detached {
 		t.Fatal(receipt)
+	}
+}
+
+func findOperation(t *testing.T, report Cycle, kind, resource string) OperationResult {
+	t.Helper()
+	for _, op := range report.Operations {
+		if op.Kind == kind && op.Resource == resource {
+			return op
+		}
+	}
+	t.Fatalf("operation %s %s missing from %+v", kind, resource, report.Operations)
+	return OperationResult{}
+}
+
+func TestMissingDeviceEntersRecoverableOutageAndResumesWithSameAttachment(t *testing.T) {
+	root := t.TempDir()
+	c := ready(t, root, nil)
+	bootstrap(t, c)
+
+	// Two independently bound volumes, each attached on a node.
+	claim(t, c, "lost", "keep", 4096)
+	claim(t, c, "neighbor", "keep", 4096)
+	lost := must(c.Reconcile("lost"))(t).Claim
+	neighbor := must(c.Reconcile("neighbor"))(t).Claim
+	lostAttach := must(c.Attach(lost.Volume, attach.ConnectSpec{Node: "a"}))(t)
+	neighborAttach := must(c.Attach(neighbor.Volume, attach.ConnectSpec{Node: "b"}))(t)
+	payload := []byte("original bytes survive the outage")
+	if err := c.Write(lost.Volume, session(lostAttach), 4, payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Write(neighbor.Volume, session(neighborAttach), 0, []byte("neighbor")); err != nil {
+		t.Fatal(err)
+	}
+	beforeTopology := must(c.Topology("east"))(t).Capacity[0]
+
+	// The physical device becomes temporarily unavailable and the controller
+	// is restarted against the same durable state.
+	deviceDir := filepath.Join(root, "devices", lostAttach.Volume)
+	holdingDir := filepath.Join(root, "holding-"+lostAttach.Volume)
+	if err := os.Rename(deviceDir, holdingDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := ready(t, root, nil)
+
+	report := must(reopened.Recover())(t)
+	if report.Failures != 0 {
+		t.Fatalf("a missing device must not fail the recovery cycle: %+v", report)
+	}
+	op := findOperation(t, report, "outage", lost.Volume)
+	if op.Error != "" {
+		t.Fatal(op)
+	}
+
+	// The outage is queryable; binding, active attachment identity and the
+	// capacity charge are all retained.
+	status := must(reopened.Volume(lost.Volume))(t)
+	if status.Outage == nil || status.Outage.AttachKey != lostAttach.AttachKey ||
+		status.Outage.Epoch != lostAttach.Epoch || status.Outage.Node != lostAttach.Node ||
+		status.Outage.Since.IsZero() {
+		t.Fatalf("outage not recorded: %+v", status)
+	}
+	if status.Active == nil || status.Active.Epoch != lostAttach.Epoch {
+		t.Fatalf("original attachment must stay bound: %+v", status.Active)
+	}
+	if status.Volume.Phase != ledger.Allocated {
+		t.Fatalf("volume phase changed to %s", status.Volume.Phase)
+	}
+	afterTopology := must(reopened.Topology("east"))(t).Capacity[0]
+	if afterTopology.Used != beforeTopology.Used || afterTopology.Free != beforeTopology.Free {
+		t.Fatalf("capacity charge changed during outage: before %+v after %+v", beforeTopology, afterTopology)
+	}
+
+	// Read, write, re-attach and reclaim are all frozen for the stuck volume.
+	if _, err := reopened.Read(lost.Volume, session(lostAttach), 4, len(payload)); !errors.Is(err, ledger.ErrUnavailable) {
+		t.Fatalf("read should be frozen: %v", err)
+	}
+	if err := reopened.Write(lost.Volume, session(lostAttach), 4, []byte("x")); !errors.Is(err, ledger.ErrUnavailable) {
+		t.Fatalf("write should be frozen: %v", err)
+	}
+	if _, err := reopened.Attach(lost.Volume, attach.ConnectSpec{Node: "b", Previous: &attach.Credential{
+		Node: lostAttach.Node, Epoch: lostAttach.Epoch, Token: lostAttach.Token,
+	}}); !errors.Is(err, ledger.ErrUnavailable) {
+		t.Fatalf("re-attach should be frozen: %v", err)
+	}
+	if _, err := reopened.Release("lost"); !errors.Is(err, ledger.ErrUnavailable) {
+		t.Fatalf("release should be frozen: %v", err)
+	}
+
+	// The other volume keeps serving reads and writes.
+	got := must(reopened.Read(neighbor.Volume, session(neighborAttach), 0, 8))(t)
+	if string(got) != "neighbor" {
+		t.Fatal(got)
+	}
+
+	// The stopped-state audit treats the outage as a legal intermediate state.
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var audit driver.AuditReport
+	if err := ledger.InspectQuiescent(root, func(state *ledger.State) error {
+		var auditErr error
+		audit, auditErr = driver.Audit(root, state)
+		return auditErr
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(audit.Findings) != 0 {
+		t.Fatalf("outage missing device should not be an audit finding: %+v", audit.Findings)
+	}
+	var observed bool
+	for _, row := range audit.Observations {
+		if row.Device == lost.Volume && row.Outage && !row.Present {
+			observed = true
+		}
+	}
+	if !observed {
+		t.Fatalf("missing device not marked as an outage observation: %+v", audit.Observations)
+	}
+
+	// The outage survives another restart while the device is still absent.
+	stillDown := ready(t, root, nil)
+	if again := must(stillDown.Recover())(t); again.Failures != 0 {
+		t.Fatal(again)
+	}
+	if must(stillDown.Volume(lost.Volume))(t).Outage == nil {
+		t.Fatal("outage should remain open while the device stays missing")
+	}
+	if err := stillDown.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The physical device returns with its original bytes and marker.
+	if err := os.Rename(holdingDir, deviceDir); err != nil {
+		t.Fatal(err)
+	}
+	resumed := ready(t, root, nil)
+	report = must(resumed.Recover())(t)
+	if report.Failures != 0 || len(report.Operations) != 0 {
+		t.Fatalf("recovered device must clear without an outage row: %+v", report.Operations)
+	}
+	status = must(resumed.Volume(lost.Volume))(t)
+	if status.Outage != nil {
+		t.Fatalf("outage should be cleared: %+v", status.Outage)
+	}
+
+	// The same attachment credential and the original bytes keep working.
+	got = must(resumed.Read(lost.Volume, session(lostAttach), 4, len(payload)))(t)
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("original bytes lost across outage: %q", got)
+	}
+	next := []byte("new bytes after recovery")
+	if err := resumed.Write(lost.Volume, session(lostAttach), 100, next); err != nil {
+		t.Fatal(err)
+	}
+	if got = must(resumed.Read(lost.Volume, session(lostAttach), 100, len(next)))(t); !bytes.Equal(got, next) {
+		t.Fatal(got)
+	}
+}
+
+func TestOutageStaysOpenWhenReturnedDeviceMarkerIsForeign(t *testing.T) {
+	root := t.TempDir()
+	c := ready(t, root, nil)
+	bootstrap(t, c)
+	claim(t, c, "lost", "keep", 4096)
+	bound := must(c.Reconcile("lost"))(t).Claim
+	active := session(must(c.Attach(bound.Volume, attach.ConnectSpec{Node: "a"}))(t))
+	deviceDir := filepath.Join(root, "devices", bound.Volume)
+	holdingDir := filepath.Join(root, "holding-"+bound.Volume)
+	if err := os.Rename(deviceDir, holdingDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	down := ready(t, root, nil)
+	if report := must(down.Recover())(t); report.Failures != 0 {
+		t.Fatal(report)
+	}
+	if must(down.Volume(bound.Volume))(t).Outage == nil {
+		t.Fatal("expected an open outage")
+	}
+	if err := down.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The directory returns, but its attachment marker was rewritten by a
+	// foreign session. Recheck must keep the volume frozen rather than serve
+	// bytes under a session the ledger never committed.
+	if err := os.Rename(holdingDir, deviceDir); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(deviceDir, "attachment.json")
+	if err := os.WriteFile(marker, []byte(`{"node":"b","epoch":99}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	suspicious := ready(t, root, nil)
+	report := must(suspicious.Recover())(t)
+	if report.Failures != 1 {
+		t.Fatalf("foreign marker should be reported as a failure: %+v", report.Operations)
+	}
+	op := findOperation(t, report, "device", bound.Volume)
+	if !strings.Contains(op.Error, "marker") {
+		t.Fatalf("unexpected failure detail: %q", op.Error)
+	}
+	status := must(suspicious.Volume(bound.Volume))(t)
+	if status.Outage == nil {
+		t.Fatal("outage must remain open while the marker disagrees")
+	}
+	if _, err := suspicious.Read(bound.Volume, active, 0, 1); !errors.Is(err, ledger.ErrUnavailable) {
+		t.Fatalf("I/O must stay frozen: %v", err)
 	}
 }
 

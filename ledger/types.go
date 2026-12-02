@@ -159,6 +159,20 @@ type AttachIntent struct {
 	Previous Attachment   `json:"previous"`
 }
 
+// DeviceOutage records that the physical device behind an active attachment
+// could not be verified at startup. The volume keeps its binding, attachment
+// identity and capacity charge while the outage is open. I/O and attachment
+// changes are frozen until a recheck clears the outage after the device
+// returns with the same layout and attachment marker.
+type DeviceOutage struct {
+	Volume    string    `json:"volume"`
+	Device    string    `json:"device"`
+	Node      string    `json:"node"`
+	Epoch     uint64    `json:"epoch"`
+	AttachKey string    `json:"attachKey"`
+	Since     time.Time `json:"since"`
+}
+
 type ReclaimIntent struct {
 	Claim      string        `json:"claim"`
 	Volume     string        `json:"volume"`
@@ -219,6 +233,7 @@ type State struct {
 	Attachments       map[string]Attachment       `json:"attachments"`
 	AttachIntents     map[string]AttachIntent     `json:"attachIntents"`
 	Epochs            map[string]uint64           `json:"epochs"`
+	DeviceOutages     map[string]DeviceOutage     `json:"deviceOutages"`
 	Reclaims          map[string]ReclaimIntent    `json:"reclaims"`
 	DeviceReceipts    map[string]DeviceReceipt    `json:"deviceReceipts"`
 	Bindings          map[string]BindingReceipt   `json:"bindings"`

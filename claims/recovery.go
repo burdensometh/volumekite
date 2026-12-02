@@ -58,6 +58,29 @@ func (c *Controller) recover() (Cycle, error) {
 		_, err := c.attach.Complete(id)
 		result.record("attachment", id, "", err)
 	}
+	// Recheck every committed attachment against its physical device. A
+	// missing device opens a recoverable outage for that volume only; other
+	// volumes keep recovering and serving traffic. The same loop rechecks
+	// already-open outages and clears them once the device returns. Read the
+	// current ledger so attachments just published by the intent loop and
+	// outages recorded on an earlier start are both included.
+	var activeIDs []string
+	if err := c.store.Inspect(func(s *ledger.State) error {
+		activeIDs = slices.Sorted(maps.Keys(s.Attachments))
+		return nil
+	}); err != nil {
+		return result, err
+	}
+	for _, id := range activeIDs {
+		frozen, err := c.attach.ReconcileActive(id)
+		if err != nil {
+			result.record("device", id, "", err)
+			continue
+		}
+		if frozen {
+			result.record("outage", id, "", nil)
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(snapshot.Reclaims)) {
 		_, err := c.provision.CompleteRelease(name)
 		result.record("reclaim", name, "", err)

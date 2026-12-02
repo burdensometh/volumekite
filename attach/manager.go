@@ -95,6 +95,9 @@ func (m *Manager) target(id, nodeName string) (ledger.Volume, ledger.Attachment,
 		if volume.Phase != ledger.Allocated {
 			return fmt.Errorf("%w: volume %q is %s", ledger.ErrConflict, id, volume.Phase)
 		}
+		if _, frozen := s.DeviceOutages[id]; frozen {
+			return fmt.Errorf("%w: volume %q is awaiting device recovery", ledger.ErrUnavailable, id)
+		}
 		previous = s.Attachments[id]
 		pending = s.AttachIntents[id]
 		node = s.Nodes[nodeName]

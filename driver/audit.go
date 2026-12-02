@@ -24,6 +24,7 @@ type Observation struct {
 	Present       bool      `json:"present"`
 	Physical      *FileInfo `json:"physical,omitempty"`
 	Stage         string    `json:"stage"`
+	Outage        bool      `json:"outage,omitempty"`
 }
 
 type AuditReport struct {
@@ -55,7 +56,8 @@ func Audit(directory string, state *ledger.State) (AuditReport, error) {
 	}
 	expected := expectations(state)
 	for _, id := range slices.Sorted(maps.Keys(expected)) {
-		report.inspect(physical, id, expected[id])
+		_, outage := state.DeviceOutages[id]
+		report.inspect(physical, id, expected[id], outage)
 	}
 	for _, entry := range entries {
 		if !ledger.ValidDeviceID(entry.Name()) {
@@ -114,14 +116,17 @@ func expectedVolume(s *ledger.State, v ledger.Volume) expectation {
 	return ex
 }
 
-func (r *AuditReport) inspect(d *Local, id string, ex expectation) {
-	row := Observation{Device: id, ExpectedBytes: ex.bytes, Stage: ex.stage}
+func (r *AuditReport) inspect(d *Local, id string, ex expectation, outage bool) {
+	row := Observation{Device: id, ExpectedBytes: ex.bytes, Stage: ex.stage, Outage: outage}
 	defer func() {
 		r.Observations = append(r.Observations, row)
 	}()
 	path := filepath.Join(d.directory, id)
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
-		if !ex.missing {
+		// An open outage records that the physical device is only temporarily
+		// absent; the ledger keeps the binding and capacity charge waiting for
+		// its return rather than treating the gap as corruption.
+		if !ex.missing && !outage {
 			r.add(id, "missing_device", "device is required by the ledger")
 		}
 		return

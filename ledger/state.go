@@ -21,6 +21,7 @@ func NewState() *State {
 		Attachments:       make(map[string]Attachment),
 		AttachIntents:     make(map[string]AttachIntent),
 		Epochs:            make(map[string]uint64),
+		DeviceOutages:     make(map[string]DeviceOutage),
 		Reclaims:          make(map[string]ReclaimIntent),
 		DeviceReceipts:    make(map[string]DeviceReceipt),
 		Bindings:          make(map[string]BindingReceipt),
@@ -46,6 +47,7 @@ func (s *State) Clone() *State {
 	out.Attachments = maps.Clone(s.Attachments)
 	out.AttachIntents = maps.Clone(s.AttachIntents)
 	out.Epochs = maps.Clone(s.Epochs)
+	out.DeviceOutages = maps.Clone(s.DeviceOutages)
 	out.Reclaims = maps.Clone(s.Reclaims)
 	out.DeviceReceipts = maps.Clone(s.DeviceReceipts)
 	out.Bindings = maps.Clone(s.Bindings)

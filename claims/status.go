@@ -18,10 +18,11 @@ type AttachmentStatus struct {
 }
 
 type VolumeStatus struct {
-	Volume    ledger.Volume     `json:"volume"`
-	Active    *AttachmentStatus `json:"active,omitempty"`
-	Pending   string            `json:"pending,omitempty"`
-	NextEpoch uint64            `json:"nextEpoch,omitempty"`
+	Volume    ledger.Volume        `json:"volume"`
+	Active    *AttachmentStatus    `json:"active,omitempty"`
+	Pending   string               `json:"pending,omitempty"`
+	NextEpoch uint64               `json:"nextEpoch,omitempty"`
+	Outage    *ledger.DeviceOutage `json:"outage,omitempty"`
 }
 
 type Status struct {
@@ -34,6 +35,7 @@ type Status struct {
 	Registrations int          `json:"registrations"`
 	Attaching     int          `json:"attaching"`
 	Reclaiming    int          `json:"reclaiming"`
+	Recovering    int          `json:"recovering"`
 	Active        int          `json:"active"`
 	Driver        driver.Stats `json:"driver"`
 }
@@ -98,6 +100,10 @@ func volumeStatus(s *ledger.State, id string) VolumeStatus {
 	if intent := s.AttachIntents[id]; intent.Key != "" {
 		result.Pending = string(intent.Action)
 		result.NextEpoch = intent.Target.Epoch
+	}
+	if outage, ok := s.DeviceOutages[id]; ok {
+		outage := outage
+		result.Outage = &outage
 	}
 	return result
 }
@@ -197,6 +203,7 @@ func (c *Controller) Status() (Status, error) {
 			Registrations: len(s.StaticIntents),
 			Attaching:     len(s.AttachIntents),
 			Reclaiming:    len(s.Reclaims),
+			Recovering:    len(s.DeviceOutages),
 			Driver:        c.local.Stats(),
 		}
 		for _, claim := range s.Claims {
@@ -205,7 +212,8 @@ func (c *Controller) Status() (Status, error) {
 			}
 		}
 		for id := range s.Attachments {
-			if s.Volumes[id].Phase == ledger.Allocated && s.AttachIntents[id].Key == "" {
+			if s.Volumes[id].Phase == ledger.Allocated && s.AttachIntents[id].Key == "" &&
+				s.DeviceOutages[id].Volume == "" {
 				result.Active++
 			}
 		}

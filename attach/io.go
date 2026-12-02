@@ -46,6 +46,9 @@ func (m *Manager) session(id string, credential Credential) (ledger.Volume, ledg
 		if volume.ID == "" {
 			return fmt.Errorf("%w: volume %q", ledger.ErrNotFound, id)
 		}
+		if _, frozen := s.DeviceOutages[id]; frozen {
+			return fmt.Errorf("%w: volume %q is awaiting device recovery", ledger.ErrUnavailable, id)
+		}
 		if volume.Phase != ledger.Allocated || s.AttachIntents[id].Key != "" || !credential.matches(current) {
 			return fmt.Errorf("%w: volume %q has no matching active attachment", ledger.ErrFenced, id)
 		}

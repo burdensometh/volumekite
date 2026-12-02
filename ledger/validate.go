@@ -17,13 +17,15 @@ func (s *State) Validate() error {
 	if s.Nodes == nil || s.Pools == nil || s.Classes == nil || s.Claims == nil ||
 		s.Volumes == nil || s.Reservations == nil || s.StaticIntents == nil ||
 		s.Attachments == nil || s.AttachIntents == nil || s.Epochs == nil ||
+		s.DeviceOutages == nil ||
 		s.Reclaims == nil || s.DeviceReceipts == nil || s.Bindings == nil ||
 		s.ReleaseReceipts == nil || s.AttachmentChanges == nil || s.Events == nil {
 		return invalid("v1 collections are required")
 	}
 	for _, check := range []func() error{
 		s.validateTopology, s.validateClaims, s.validateVolumes,
-		s.validateOperations, s.validateAttachments, s.validateReceipts, s.validateAttachmentChanges, s.validateEvents,
+		s.validateOperations, s.validateAttachments, s.validateDeviceOutages,
+		s.validateReceipts, s.validateAttachmentChanges, s.validateEvents,
 	} {
 		if err := check(); err != nil {
 			return err
@@ -259,6 +261,23 @@ func (s *State) validateAttachments() error {
 	for id, epoch := range s.Epochs {
 		if s.Volumes[id].ID == "" || epoch == 0 {
 			return invalid("bad attach epoch for %q", id)
+		}
+	}
+	return nil
+}
+
+func (s *State) validateDeviceOutages() error {
+	for id, outage := range s.DeviceOutages {
+		v := s.Volumes[id]
+		a := s.Attachments[id]
+		_, reclaiming := s.Reclaims[v.Claim]
+		if v.ID == "" || v.Phase != Allocated || v.Device != outage.Device ||
+			id != outage.Volume || a.Empty() || s.AttachIntents[id].Key != "" || reclaiming {
+			return invalid("device outage %q must track an active bound attachment", id)
+		}
+		if outage.Node != a.Node || outage.Epoch != a.Epoch || outage.AttachKey != a.AttachKey ||
+			outage.AttachKey != "attach-"+v.ID+"-"+strconv.FormatUint(a.Epoch, 10) || outage.Since.IsZero() {
+			return invalid("device outage %q disagrees with its attachment", id)
 		}
 	}
 	return nil

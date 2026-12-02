@@ -53,6 +53,7 @@ go test -run '^$' -bench 'Benchmark(StaticPlacement|CapacityView|AttachedRead)$'
 - Handing a volume to another node in the same zone requires the current attachment credential. Old requests are fenced by both the ledger and the physical marker. A same-node attach can recover the current credential for the trusted operator. Detach requires that credential.
 - `Delete` removes device files and returns pool capacity. The controller keeps binding and operation receipts for lookup. `Retain` leaves the device, its bytes and its capacity charge in place. Released attachments are fenced for both policies.
 - The controller serializes lifecycle mutations and waits for admitted I/O to drain before mutation. A workspace has one controller owner. Startup resumes committed pending intents. The recovery route also permits operator-driven retries. Recovery can report an individual device failure while continuing other pending operations.
+- Startup also rechecks the physical device behind every committed attachment. If a device directory is temporarily missing, its volume enters a durable **recoverable outage**: the binding, attachment credential and capacity charge are retained, but reads, writes, re-attach and reclaim are frozen with `unavailable` while other volumes keep recovering and serving I/O. The outage is visible on `GET /volumes/{name}` and counted as `recovering` in `GET /status`. When the device returns with its original layout and attachment marker, the next recovery clears the outage and the same attachment and bytes keep working. A present device whose layout or marker no longer matches the ledger keeps the outage open and reports a conflict instead of serving foreign bytes. `inspect` treats an outage's missing directory as a legal intermediate state.
 
 ## HTTP routes
 
@@ -88,6 +89,6 @@ The controller writes `state.v1.json` atomically. Device directories under `devi
 ./volumekite inspect -state ./state
 ```
 
-The first command decodes the native v1 file. The second compares the stopped ledger and device tree and distinguishes legal intermediate states from mismatches. It takes a shared lock and fails if a controller owns the workspace.
+The first command decodes the native v1 file. The second compares the stopped ledger and device tree and distinguishes legal intermediate states from mismatches. It takes a shared lock and fails if a controller owns the workspace. A volume whose device is recorded in `deviceOutages` is expected to have no device directory until its next successful recovery.
 
 The server accepts a repeatable fixture control `-fault point:occurrence:error|exit`. For example, `-fault driver.after.create:1:exit` exits with code 86 after the first real device creation. Checkpoints include `driver.before.create`, `driver.after.attach`, `driver.after.delete`, and `ledger.before.attach.publish`. An error action returns a recoverable error and leaves any already durable facts intact. Configure these switches only for isolated fixture workspaces.

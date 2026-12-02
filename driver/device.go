@@ -44,6 +44,7 @@ type DeleteRequest struct {
 type Device interface {
 	Create(CreateRequest) (ledger.DeviceReceipt, error)
 	Describe(id string) (Layout, error)
+	Marker(id string) (Access, error)
 	Connect(ConnectRequest) (ledger.DeviceReceipt, error)
 	Disconnect(DisconnectRequest) (ledger.DeviceReceipt, error)
 	Delete(DeleteRequest) (ledger.DeviceReceipt, error)

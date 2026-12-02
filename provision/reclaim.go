@@ -23,6 +23,9 @@ func (m *Manager) BeginRelease(name string) error {
 			if _, pending := s.AttachIntents[v.ID]; pending {
 				return fmt.Errorf("%w: attachment transition on %q", ledger.ErrConflict, v.ID)
 			}
+			if _, frozen := s.DeviceOutages[v.ID]; frozen {
+				return fmt.Errorf("%w: volume %q is awaiting device recovery", ledger.ErrUnavailable, v.ID)
+			}
 			c.Phase = ledger.Releasing
 			c.Revision = s.Revision
 			v.Phase = ledger.Reclaiming

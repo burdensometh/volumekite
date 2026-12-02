@@ -74,6 +74,12 @@ func (s *Store) Close() error {
 	return err
 }
 
+// Clock exposes the store's timestamp source so other managers can record
+// durable facts using the same clock as the ledger.
+func (s *Store) Clock() time.Time {
+	return s.now()
+}
+
 func (s *Store) Snapshot() (*State, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

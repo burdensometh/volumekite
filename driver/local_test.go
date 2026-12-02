@@ -3,6 +3,7 @@ package driver
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -67,5 +68,30 @@ func TestLifecycleAndDeviceFences(t *testing.T) {
 	after, err := os.ReadDir(filepath.Join(root, DevicesDirectory))
 	if err != nil || len(after) != 0 {
 		t.Fatal(after, err)
+	}
+}
+
+func TestMarkerReportsCommittedSessionAndMissingDevice(t *testing.T) {
+	root := t.TempDir()
+	d, err := Open(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Marker("d-absent"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing device should surface fs.ErrNotExist, got %v", err)
+	}
+	req := CreateRequest{Key: "create-d-7", Layout: Layout{ID: "d-7", Bytes: 1024}}
+	if _, err := d.Create(req); err != nil {
+		t.Fatal(err)
+	}
+	if marker, err := d.Marker("d-7"); err != nil || marker != (Access{}) {
+		t.Fatalf("fresh device should have an empty marker: %+v %v", marker, err)
+	}
+	access := Access{Node: "one", Epoch: 3}
+	if _, err := d.Connect(ConnectRequest{Key: "k", Device: "d-7", Target: access}); err != nil {
+		t.Fatal(err)
+	}
+	if marker, err := d.Marker("d-7"); err != nil || marker != access {
+		t.Fatalf("marker should match committed session: %+v %v", marker, err)
 	}
 }

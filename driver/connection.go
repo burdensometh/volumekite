@@ -25,6 +25,23 @@ func accessMarker(dir string) (Access, error) {
 	return result, nil
 }
 
+// Marker reports the attachment session currently committed in the device's
+// marker file. A missing device directory is reported as fs.ErrNotExist so
+// callers can distinguish a temporarily absent device from an unmarked one.
+func (d *Local) Marker(id string) (Access, error) {
+	dir, err := d.checkedPath(id)
+	if err != nil {
+		return Access{}, err
+	}
+	mu := d.statLock(id)
+	mu.Lock()
+	defer mu.Unlock()
+	if _, err := os.Lstat(dir); err != nil {
+		return Access{}, err
+	}
+	return accessMarker(dir)
+}
+
 func (d *Local) Connect(req ConnectRequest) (ledger.DeviceReceipt, error) {
 	dir, err := d.checkedPath(req.Device)
 	if err != nil {
