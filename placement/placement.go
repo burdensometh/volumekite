@@ -14,6 +14,8 @@ const (
 	WaitingForConsumer Reason = "WaitingForConsumer"
 	NoMatchingStatic   Reason = "NoMatchingStaticVolume"
 	NoCapacity         Reason = "InsufficientTopologyCapacity"
+	MissingCloneSource Reason = "CloneSourceMissing"
+	CloneSourceBusy    Reason = "CloneSourceBusy"
 )
 
 type Request struct {

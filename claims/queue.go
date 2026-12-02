@@ -11,6 +11,11 @@ import (
 )
 
 func (c *Controller) Submit(spec ledger.ClaimSpec) (ledger.Claim, error) {
+	normalized, err := ledger.NormalizeClaimSpec(spec)
+	if err != nil {
+		return ledger.Claim{}, err
+	}
+	spec = normalized
 	if err := ledger.ValidateName("claim", spec.Name); err != nil {
 		return ledger.Claim{}, err
 	}
@@ -20,6 +25,9 @@ func (c *Controller) Submit(spec ledger.ClaimSpec) (ledger.Claim, error) {
 	if !ledger.ValidBytes(spec.Bytes) {
 		return ledger.Claim{}, fmt.Errorf("%w: claim bytes outside supported range", ledger.ErrInvalid)
 	}
+	if spec.SourceVolume != "" && !ledger.ValidDeviceID(spec.SourceVolume) {
+		return ledger.Claim{}, fmt.Errorf("%w: invalid clone source volume %q", ledger.ErrInvalid, spec.SourceVolume)
+	}
 	c.gate.Lock()
 	defer c.gate.Unlock()
 	var existing ledger.Claim
@@ -27,6 +35,24 @@ func (c *Controller) Submit(spec ledger.ClaimSpec) (ledger.Claim, error) {
 		existing = s.Claims[spec.Name]
 		if _, ok := s.Classes[spec.Class]; !ok {
 			return missing("class", spec.Class)
+		}
+		if spec.SourceVolume != "" {
+			source := s.Volumes[spec.SourceVolume]
+			if source.ID == "" {
+				return missing("volume", spec.SourceVolume)
+			}
+			if !s.Classes[spec.Class].Provision {
+				return conflict("class %q does not allow dynamic provisioning for a clone", spec.Class)
+			}
+			if !ledger.ClassAllows(s.Classes[spec.Class], source.Zone) {
+				return conflict("clone source %q is outside class topology", spec.SourceVolume)
+			}
+			if source.Phase != ledger.Allocated {
+				return conflict("clone source %q is %s", spec.SourceVolume, source.Phase)
+			}
+			if spec.Bytes > source.Bytes {
+				return conflict("clone %q requests %d bytes, more than source %q holds", spec.Name, spec.Bytes, spec.SourceVolume)
+			}
 		}
 		return nil
 	}); err != nil {
@@ -39,7 +65,7 @@ func (c *Controller) Submit(spec ledger.ClaimSpec) (ledger.Claim, error) {
 		return existing, nil
 	}
 	var result ledger.Claim
-	err := c.store.Update("claim.submit", spec.Name, func(s *ledger.State) error {
+	err = c.store.Update("claim.submit", spec.Name, func(s *ledger.State) error {
 		if s.Sequence == math.MaxUint64 {
 			return fmt.Errorf("%w: claim sequence exhausted", ledger.ErrExhausted)
 		}
@@ -126,6 +152,19 @@ func (c *Controller) reconcile(name string) (ReconcileResult, error) {
 		if current.Phase != ledger.Pending {
 			return nil
 		}
+		if current.SourceVolume != "" {
+			var err error
+			decision, err = cloneDecision(s, current)
+			if err != nil {
+				return err
+			}
+			request = placement.Request{
+				Claim: current.Name,
+				Class: s.Classes[current.Class],
+				Bytes: current.Bytes,
+			}
+			return nil
+		}
 		request = placement.Request{
 			Claim:    current.Name,
 			Class:    s.Classes[current.Class],
@@ -152,8 +191,64 @@ func (c *Controller) reconcile(name string) (ReconcileResult, error) {
 	return ReconcileResult{Claim: claim, StaticExamined: decision.StaticExamined, PoolsExamined: decision.PoolsExamined}, err
 }
 
+// cloneDecision describes the only placement a clone claim accepts: its source
+// volume's pool and zone. The requested reason explains any refusal.
+func cloneDecision(s *ledger.State, c ledger.Claim) (placement.Decision, error) {
+	class := s.Classes[c.Class]
+	if class.Mode == ledger.WaitForConsumer && c.Consumer == "" {
+		return placement.Decision{Reason: placement.WaitingForConsumer}, nil
+	}
+	if c.Consumer != "" && !ledger.ClassAllows(class, s.Nodes[c.Consumer].Zone) {
+		return placement.Decision{}, conflict("consumer %q is outside class topology", c.Consumer)
+	}
+	source := s.Volumes[c.SourceVolume]
+	if source.ID == "" {
+		return placement.Decision{Reason: placement.MissingCloneSource}, nil
+	}
+	if c.Consumer != "" && s.Nodes[c.Consumer].Zone != source.Zone {
+		return placement.Decision{}, conflict("clone source %q is in %s, consumer %q is in %s",
+			source.ID, source.Zone, c.Consumer, s.Nodes[c.Consumer].Zone)
+	}
+	switch source.Phase {
+	case ledger.Allocated:
+	case ledger.Reclaiming:
+		return placement.Decision{Reason: placement.CloneSourceBusy}, nil
+	default:
+		return placement.Decision{Reason: placement.MissingCloneSource}, nil
+	}
+	if !s.Attachments[source.ID].Empty() || s.AttachIntents[source.ID].Key != "" {
+		return placement.Decision{Reason: placement.CloneSourceBusy}, nil
+	}
+	if _, cloning := s.CloneReservation(source.ID); cloning {
+		return placement.Decision{Reason: placement.CloneSourceBusy}, nil
+	}
+	if _, reclaiming := s.Reclaims[source.Claim]; reclaiming {
+		return placement.Decision{Reason: placement.CloneSourceBusy}, nil
+	}
+	usage, err := s.PoolUsage()
+	if err != nil || usage[source.Pool].Free < source.Bytes {
+		return placement.Decision{Reason: placement.NoCapacity}, nil
+	}
+	return placement.Decision{Pool: source.Pool, Zone: source.Zone}, nil
+}
+
 func (c *Controller) fulfill(current ledger.Claim, request placement.Request, decision placement.Decision) error {
 	switch {
+	case current.SourceVolume != "":
+		if decision.Pool == "" {
+			reason := decision.Reason
+			if reason == "" {
+				reason = placement.MissingCloneSource
+			}
+			if current.Reason != string(reason) {
+				return c.recordWait(current, reason)
+			}
+			return nil
+		}
+		if err := c.provision.ReserveClone(current.Name, request, current.Revision, current.SourceVolume); err != nil {
+			return err
+		}
+		return c.provision.Complete(current.Name)
 	case decision.Volume != "":
 		return c.provision.BindStatic(current.Name, request, decision, current.Revision)
 	case decision.Pool != "":

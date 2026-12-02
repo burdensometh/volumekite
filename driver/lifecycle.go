@@ -3,6 +3,7 @@ package driver
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -81,6 +82,145 @@ func createData(path string, length int64) error {
 		return err
 	}
 	return f.Close()
+}
+
+const cloneChunkBytes = 1 << 20
+
+func (d *Local) Clone(req CloneRequest) (ledger.DeviceReceipt, error) {
+	layout := req.Layout
+	dir, err := d.checkedPath(layout.ID)
+	if err != nil {
+		return ledger.DeviceReceipt{}, err
+	}
+	sourceDir, err := d.checkedPath(req.Source)
+	if err != nil {
+		return ledger.DeviceReceipt{}, err
+	}
+	if req.Key == "" || req.Source == "" || req.Source == layout.ID || !ledger.ValidBytes(layout.Bytes) {
+		return ledger.DeviceReceipt{}, fmt.Errorf("%w: invalid clone request", ledger.ErrInvalid)
+	}
+	d.cloneLock(layout.ID, req.Source)
+	defer d.cloneUnlock(layout.ID, req.Source)
+	receipt := ledger.DeviceReceipt{Key: req.Key, Action: "Clone", Device: layout.ID, Bytes: layout.Bytes, Source: req.Source}
+	source, err := d.describe(sourceDir, req.Source)
+	if err != nil {
+		return ledger.DeviceReceipt{}, err
+	}
+	if source.Bytes != layout.Bytes {
+		return ledger.DeviceReceipt{}, fmt.Errorf("%w: clone source %q holds %d bytes, target needs %d", ledger.ErrConflict, req.Source, source.Bytes, layout.Bytes)
+	}
+	if _, err := os.Lstat(dir); err == nil {
+		existing, err := d.describe(dir, layout.ID)
+		if err != nil {
+			return ledger.DeviceReceipt{}, err
+		}
+		if existing != layout {
+			return ledger.DeviceReceipt{}, fmt.Errorf("%w: clone target %q already has a different layout", ledger.ErrConflict, layout.ID)
+		}
+		// A completed target is only accepted once its staged copy was made
+		// durable; a leftover staging directory otherwise means the copy
+		// never finished.
+		if stale := filepath.Join(d.directory, ".cloning-"+layout.ID); pathExists(stale) {
+			return ledger.DeviceReceipt{}, fmt.Errorf("%w: interrupted clone of %q needs cleanup", ledger.ErrConflict, layout.ID)
+		}
+		return receipt, syncDir(d.directory)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return ledger.DeviceReceipt{}, err
+	}
+	if err := ledger.Checkpoint(d.hook, "driver.before.clone"); err != nil {
+		return ledger.DeviceReceipt{}, err
+	}
+	if err := d.cloneFiles(sourceDir, dir, layout); err != nil {
+		return ledger.DeviceReceipt{}, err
+	}
+	return receipt, ledger.Checkpoint(d.hook, "driver.after.clone")
+}
+
+func (d *Local) cloneFiles(sourceDir, targetDir string, layout Layout) error {
+	stage := filepath.Join(d.directory, ".cloning-"+layout.ID)
+	if err := os.RemoveAll(stage); err != nil {
+		return err
+	}
+	if err := os.Mkdir(stage, 0700); err != nil {
+		return err
+	}
+	if err := copyData(filepath.Join(sourceDir, dataFile), filepath.Join(stage, dataFile), layout.Bytes); err != nil {
+		os.RemoveAll(stage)
+		return err
+	}
+	if err := writeJSON(stage, layoutFile, layout); err != nil {
+		os.RemoveAll(stage)
+		return err
+	}
+	if err := os.Rename(stage, targetDir); err != nil {
+		os.RemoveAll(stage)
+		return err
+	}
+	return syncDir(d.directory)
+}
+
+func copyData(source, target string, bytes int64) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	// Grow the target to the full layout before copying so a sparse source
+	// with trailing holes still yields a complete sparse target.
+	if err := out.Truncate(bytes); err != nil {
+		out.Close()
+		return err
+	}
+	buffer := make([]byte, cloneChunkBytes)
+	for offset := int64(0); offset < bytes; {
+		want := min(int64(len(buffer)), bytes-offset)
+		chunk := buffer[:want]
+		if _, err := in.ReadAt(chunk, offset); err != nil && !errors.Is(err, io.EOF) {
+			out.Close()
+			return err
+		}
+		if _, err := out.WriteAt(chunk, offset); err != nil {
+			out.Close()
+			return err
+		}
+		offset += want
+	}
+	if err := out.Sync(); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+func (d *Local) cloneLock(first, second string) {
+	a, b := d.statLockIndex(first), d.statLockIndex(second)
+	if a > b {
+		a, b = b, a
+	}
+	d.locks[a].Lock()
+	if a != b {
+		d.locks[b].Lock()
+	}
+}
+
+func (d *Local) cloneUnlock(first, second string) {
+	a, b := d.statLockIndex(first), d.statLockIndex(second)
+	if a > b {
+		a, b = b, a
+	}
+	if a != b {
+		d.locks[b].Unlock()
+	}
+	d.locks[a].Unlock()
+}
+
+func pathExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
 }
 
 func (d *Local) Delete(req DeleteRequest) (ledger.DeviceReceipt, error) {

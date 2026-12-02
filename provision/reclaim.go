@@ -23,6 +23,9 @@ func (m *Manager) BeginRelease(name string) error {
 			if _, pending := s.AttachIntents[v.ID]; pending {
 				return fmt.Errorf("%w: attachment transition on %q", ledger.ErrConflict, v.ID)
 			}
+			if s.SourceIsCloning(v.ID) {
+				return fmt.Errorf("%w: clone source %q cannot be released mid-clone", ledger.ErrConflict, v.ID)
+			}
 			c.Phase = ledger.Releasing
 			c.Revision = s.Revision
 			v.Phase = ledger.Reclaiming

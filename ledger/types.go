@@ -81,9 +81,37 @@ type StorageClass struct {
 }
 
 type ClaimSpec struct {
-	Name  string `json:"name"`
-	Class string `json:"class"`
-	Bytes int64  `json:"bytes"`
+	Name         string `json:"name"`
+	Class        string `json:"class"`
+	Bytes        int64  `json:"bytes"`
+	SourceVolume string `json:"sourceVolume,omitempty"`
+	CloneOf      string `json:"cloneOf,omitempty"`
+	Source       string `json:"source,omitempty"`
+	CloneSource  string `json:"cloneSource,omitempty"`
+	FromVolume   string `json:"fromVolume,omitempty"`
+	DataSource   string `json:"dataSource,omitempty"`
+}
+
+// NormalizeClaimSpec folds the accepted source aliases into SourceVolume.
+// A clone claim names exactly one existing volume as its offline source.
+func NormalizeClaimSpec(spec ClaimSpec) (ClaimSpec, error) {
+	source := ""
+	for _, value := range []string{
+		spec.SourceVolume, spec.CloneOf, spec.Source,
+		spec.CloneSource, spec.FromVolume, spec.DataSource,
+	} {
+		if value == "" {
+			continue
+		}
+		if source != "" && source != value {
+			return ClaimSpec{}, fmt.Errorf("%w: claim source fields disagree (%q and %q)", ErrInvalid, source, value)
+		}
+		source = value
+	}
+	spec.SourceVolume = source
+	spec.CloneOf, spec.Source = "", ""
+	spec.CloneSource, spec.FromVolume, spec.DataSource = "", "", ""
+	return spec, nil
 }
 
 type Claim struct {
@@ -115,6 +143,8 @@ type Volume struct {
 	Claim     string        `json:"claim,omitempty"`
 	Device    string        `json:"device"`
 	CreateKey string        `json:"createKey"`
+	// CloneOf records the source volume a dynamic volume was copied from.
+	CloneOf string `json:"cloneOf,omitempty"`
 }
 
 type Reservation struct {
@@ -127,6 +157,9 @@ type Reservation struct {
 	Zone          string        `json:"zone"`
 	Bytes         int64         `json:"bytes"`
 	Reclaim       ReclaimPolicy `json:"reclaim"`
+	// SourceVolume names the volume a clone reservation copies. It is empty
+	// for an ordinary dynamic reservation.
+	SourceVolume string `json:"sourceVolume,omitempty"`
 }
 
 type StaticIntent struct {
@@ -175,6 +208,7 @@ type DeviceReceipt struct {
 	Bytes  int64  `json:"bytes,omitempty"`
 	Node   string `json:"node,omitempty"`
 	Epoch  uint64 `json:"epoch,omitempty"`
+	Source string `json:"source,omitempty"`
 }
 
 type BindingReceipt struct {

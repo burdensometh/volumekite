@@ -19,6 +19,7 @@ type PlanResult struct {
 	Reason         placement.Reason  `json:"reason,omitempty"`
 	RequestedBytes int64             `json:"requestedBytes"`
 	VolumeBytes    int64             `json:"volumeBytes,omitempty"`
+	SourceVolume   string            `json:"sourceVolume,omitempty"`
 	StaticExamined int               `json:"staticExamined"`
 	PoolsExamined  int               `json:"poolsExamined"`
 }
@@ -38,6 +39,7 @@ func (c *Controller) Plan(name string) (PlanResult, error) {
 			Class:          pending.Class,
 			Consumer:       pending.Consumer,
 			RequestedBytes: pending.Bytes,
+			SourceVolume:   pending.SourceVolume,
 		}
 		switch pending.Phase {
 		case ledger.Pending:
@@ -57,6 +59,26 @@ func (c *Controller) Plan(name string) (PlanResult, error) {
 }
 
 func (c *Controller) planPending(s *ledger.State, pending ledger.Claim, result *PlanResult) error {
+	if pending.SourceVolume != "" {
+		decision, err := cloneDecision(s, pending)
+		if err != nil {
+			return err
+		}
+		result.Zone, result.Pool = decision.Zone, decision.Pool
+		source := s.Volumes[pending.SourceVolume]
+		result.VolumeBytes = source.Bytes
+		if decision.Pool != "" {
+			result.Action = "Clone"
+			return nil
+		}
+		result.Action = "Wait"
+		if decision.Reason == "" {
+			result.Reason = placement.MissingCloneSource
+		} else {
+			result.Reason = decision.Reason
+		}
+		return nil
+	}
 	request := placement.Request{
 		Claim:    pending.Name,
 		Class:    s.Classes[pending.Class],

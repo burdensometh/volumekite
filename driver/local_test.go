@@ -69,3 +69,45 @@ func TestLifecycleAndDeviceFences(t *testing.T) {
 		t.Fatal(after, err)
 	}
 }
+
+func TestCloneCopiesBytesIndependently(t *testing.T) {
+	root := t.TempDir()
+	d, err := Open(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Create(CreateRequest{Key: "create-s", Layout: Layout{ID: "s-one", Bytes: 8192}}); err != nil {
+		t.Fatal(err)
+	}
+	source := Access{Node: "one", Epoch: 1}
+	if _, err := d.Connect(ConnectRequest{Key: "one", Device: "s-one", Target: source}); err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.Repeat([]byte{7}, 4096)
+	if err := d.Write("s-one", source, 0, want); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Clone(CloneRequest{Key: "create-d", Source: "s-one", Layout: Layout{ID: "d-copy", Bytes: 4096}}); !errors.Is(err, ledger.ErrConflict) {
+		t.Fatalf("mismatched layout: %v", err)
+	}
+	if _, err := d.Clone(CloneRequest{Key: "create-d", Source: "s-one", Layout: Layout{ID: "d-copy", Bytes: 8192}}); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := d.Clone(CloneRequest{Key: "create-d", Source: "s-one", Layout: Layout{ID: "d-copy", Bytes: 8192}}); err != nil || again.Action != "Clone" {
+		t.Fatal(again, err)
+	}
+	copyAccess := Access{Node: "one", Epoch: 1}
+	if _, err := d.Connect(ConnectRequest{Key: "copy", Device: "d-copy", Target: copyAccess}); err != nil {
+		t.Fatal(err)
+	}
+	out := make([]byte, 4096)
+	if err := d.Read("d-copy", copyAccess, 0, out); err != nil || !bytes.Equal(out, want) {
+		t.Fatal(err)
+	}
+	if err := d.Write("d-copy", copyAccess, 0, bytes.Repeat([]byte{9}, 4096)); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Read("s-one", source, 0, out); err != nil || !bytes.Equal(out, want) {
+		t.Fatalf("source changed after clone write: %v", err)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"volumekite/attach"
 	"volumekite/driver"
 	"volumekite/ledger"
+	"volumekite/placement"
 )
 
 func ready(t testing.TB, path string, hook ledger.Hook) *Controller {
@@ -272,4 +273,199 @@ func BenchmarkAttachedRead(b *testing.B) {
 		}
 	}
 	b.ReportMetric(float64(c.local.Stats().Descriptions-before)/float64(b.N), "describes/op")
+}
+
+func bindCloneSource(t testing.TB, c *Controller) ledger.BindingReceipt {
+	t.Helper()
+	claim(t, c, "origin", "keep", 4096)
+	binding := must(c.Reconcile("origin"))(t)
+	if binding.Claim.Phase != ledger.Bound {
+		t.Fatal(binding)
+	}
+	return must(c.Binding("origin"))(t)
+}
+
+func TestCloneCopiesBytesAndChargesWholeSource(t *testing.T) {
+	c := ready(t, t.TempDir(), nil)
+	bootstrap(t, c)
+	origin := bindCloneSource(t, c)
+	sourceAgent := session(must(c.Attach(origin.Volume, attach.ConnectSpec{Node: "a"}))(t))
+	payload := []byte{0, 9, 8, 7, 255, 'z'}
+	if err := c.Write(origin.Volume, sourceAgent, 31, payload); err != nil {
+		t.Fatal(err)
+	}
+	must(c.Detach(origin.Volume, sourceAgent))(t)
+
+	must(c.Submit(ledger.ClaimSpec{Name: "copy", Class: "keep", Bytes: 2048, SourceVolume: origin.Volume}))(t)
+	before := must(c.Topology("east"))(t).Capacity[0]
+	result := must(c.Reconcile("copy"))(t)
+	if result.Claim.Phase != ledger.Bound {
+		t.Fatal(result)
+	}
+	binding := must(c.Binding("copy"))(t)
+	if binding.Source != ledger.Dynamic || binding.Bytes != origin.Bytes || binding.Pool != origin.Pool {
+		t.Fatalf("clone binding %+v", binding)
+	}
+	if got, err := c.store.Snapshot(); err != nil {
+		t.Fatal(err)
+	} else if got.Volumes[binding.Volume].CloneOf != origin.Volume {
+		t.Fatal(got.Volumes[binding.Volume])
+	}
+	after := must(c.Topology("east"))(t).Capacity[0]
+	if after.Used-before.Used != origin.Bytes || after.Reserved != before.Reserved {
+		t.Fatalf("before %+v after %+v", before, after)
+	}
+	cloneAgent := session(must(c.Attach(binding.Volume, attach.ConnectSpec{Node: "a"}))(t))
+	copied := must(c.Read(binding.Volume, cloneAgent, 31, len(payload)))(t)
+	if !bytes.Equal(copied, payload) {
+		t.Fatal(copied)
+	}
+	if err := c.Write(binding.Volume, cloneAgent, 31, []byte("clone")); err != nil {
+		t.Fatal(err)
+	}
+	originAgent := session(must(c.Attach(origin.Volume, attach.ConnectSpec{Node: "a"}))(t))
+	kept := must(c.Read(origin.Volume, originAgent, 31, len(payload)))(t)
+	if !bytes.Equal(kept, payload) {
+		t.Fatalf("source changed with clone: %v", kept)
+	}
+}
+
+func TestCloneRequiresBoundDetachedSource(t *testing.T) {
+	c := ready(t, t.TempDir(), nil)
+	bootstrap(t, c)
+	claim(t, c, "origin", "keep", 4096)
+	if phase := must(c.Reconcile("origin"))(t).Claim.Phase; phase != ledger.Bound {
+		t.Fatal(phase)
+	}
+	source := must(c.Binding("origin"))(t)
+	must(c.Attach(source.Volume, attach.ConnectSpec{Node: "a"}))(t)
+	must(c.Submit(ledger.ClaimSpec{Name: "copy", Class: "keep", Bytes: 1024, SourceVolume: source.Volume}))(t)
+	if result := must(c.Reconcile("copy"))(t); result.Claim.Phase != ledger.Pending || result.Claim.Reason != string(placement.CloneSourceBusy) {
+		t.Fatal(result)
+	}
+
+	// A pending release fences the source just like a live attachment.
+	if err := c.provision.BeginRelease("origin"); err != nil {
+		t.Fatal(err)
+	}
+	if result := must(c.Reconcile("copy"))(t); result.Claim.Phase != ledger.Pending || result.Claim.Reason != string(placement.CloneSourceBusy) {
+		t.Fatal(result)
+	}
+	must(c.provision.CompleteRelease("origin"))(t)
+	if result := must(c.Reconcile("copy"))(t); result.Claim.Phase != ledger.Pending || result.Claim.Reason != string(placement.MissingCloneSource) {
+		t.Fatal(result)
+	}
+}
+
+func TestCloneNeedsSourceSizedCapacity(t *testing.T) {
+	c := ready(t, t.TempDir(), nil)
+	bootstrap(t, c)
+	claim(t, c, "origin", "keep", 4096)
+	must(c.Reconcile("origin"))(t)
+	source := must(c.Binding("origin"))(t)
+
+	// Fill the east pool exactly, leaving no room for one more 4 KiB source.
+	claim(t, c, "hog", "keep", 32768-4096)
+	must(c.SelectConsumer("hog", "a"))(t)
+	must(c.Reconcile("hog"))(t)
+
+	must(c.Submit(ledger.ClaimSpec{Name: "copy", Class: "keep", Bytes: 1024, SourceVolume: source.Volume}))(t)
+	if result := must(c.Reconcile("copy"))(t); result.Claim.Phase != ledger.Pending || result.Claim.Reason != string(placement.NoCapacity) {
+		t.Fatal(result)
+	}
+	if plan := must(c.Plan("copy"))(t); plan.Action != "Wait" || plan.Reason != placement.NoCapacity || plan.VolumeBytes != source.Bytes {
+		t.Fatal(plan)
+	}
+}
+
+func TestCloneReservationFencesSourceUntilCopyCompletes(t *testing.T) {
+	path := t.TempDir()
+	trigger := errors.New("fixture interrupted")
+	var fired bool
+	c := ready(t, path, func(at string) error {
+		if at == "driver.after.clone" && !fired {
+			fired = true
+			return trigger
+		}
+		return nil
+	})
+	bootstrap(t, c)
+	origin := bindCloneSource(t, c)
+	sourceAgent := session(must(c.Attach(origin.Volume, attach.ConnectSpec{Node: "a"}))(t))
+	if err := c.Write(origin.Volume, sourceAgent, 0, []byte("seed")); err != nil {
+		t.Fatal(err)
+	}
+	must(c.Detach(origin.Volume, sourceAgent))(t)
+	must(c.Submit(ledger.ClaimSpec{Name: "copy", Class: "keep", Bytes: 4096, SourceVolume: origin.Volume}))(t)
+	if _, err := c.Reconcile("copy"); !errors.Is(err, trigger) {
+		t.Fatal(err)
+	}
+	raw := must(ledger.ReadV1(filepath.Join(path, ledger.Filename)))(t)
+	if len(raw.Reservations) != 1 || raw.Reservations["copy"].SourceVolume != origin.Volume ||
+		len(raw.Bindings) != 1 {
+		t.Fatal(raw.Reservations, raw.Bindings)
+	}
+	if _, err := c.Attach(origin.Volume, attach.ConnectSpec{Node: "a"}); !errors.Is(err, ledger.ErrConflict) {
+		t.Fatal("source reattached during clone:", err)
+	}
+	if _, err := c.Release("origin"); !errors.Is(err, ledger.ErrConflict) {
+		t.Fatal("source reclaimed during clone:", err)
+	}
+	fired = false
+	// The interrupted device creation is already durable, so the retry must
+	// finish the same clone rather than making a second one.
+	if result := must(c.Reconcile("copy"))(t); result.Claim.Phase != ledger.Bound {
+		t.Fatal(result)
+	}
+	binding := must(c.Binding("copy"))(t)
+	if devices := must(c.local.Inventory())(t); len(devices) != 2 {
+		t.Fatalf("retry made a different number of devices: %v", devices)
+	}
+	cloneAgent := session(must(c.Attach(binding.Volume, attach.ConnectSpec{Node: "a"}))(t))
+	if got := must(c.Read(binding.Volume, cloneAgent, 0, 4))(t); string(got) != "seed" {
+		t.Fatal(got)
+	}
+	sourceAgain := session(must(c.Attach(origin.Volume, attach.ConnectSpec{Node: "a"}))(t))
+	if sourceAgain.Epoch <= 0 {
+		t.Fatal(sourceAgain)
+	}
+}
+
+func TestCloneRecoverAfterRestartMakesOneDevice(t *testing.T) {
+	path := t.TempDir()
+	trigger := errors.New("fixture interrupted")
+	var fired bool
+	c := ready(t, path, func(at string) error {
+		if at == "driver.before.clone" && !fired {
+			fired = true
+			return trigger
+		}
+		return nil
+	})
+	bootstrap(t, c)
+	claim(t, c, "origin", "keep", 4096)
+	must(c.Reconcile("origin"))(t)
+	source := must(c.Binding("origin"))(t)
+	must(c.Submit(ledger.ClaimSpec{Name: "copy", Class: "keep", Bytes: 4096, SourceVolume: source.Volume}))(t)
+	if _, err := c.Reconcile("copy"); !errors.Is(err, trigger) {
+		t.Fatal(err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := ready(t, path, nil)
+	if report := must(reopened.Recover())(t); report.Failures != 0 {
+		t.Fatal(report)
+	}
+	binding := must(reopened.Binding("copy"))(t)
+	if binding.Bytes != source.Bytes || binding.Pool != source.Pool {
+		t.Fatal(binding)
+	}
+	if devices := must(reopened.local.Inventory())(t); len(devices) != 2 {
+		t.Fatalf("recovery made the wrong number of devices: %v", devices)
+	}
+	// The source may be attached once the clone finished.
+	if _, err := reopened.Attach(source.Volume, attach.ConnectSpec{Node: "a"}); err != nil {
+		t.Fatal(err)
+	}
 }

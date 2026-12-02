@@ -12,11 +12,11 @@ import (
 	"volumekite/ledger"
 )
 
-var driverOperations = []string{"create", "attach", "detach", "delete", "read", "write"}
+var driverOperations = []string{"create", "clone", "attach", "detach", "delete", "read", "write"}
 
 var transactions = []string{
 	"node.create", "pool.create", "class.create", "static.reserve", "static.publish",
-	"claim.submit", "claim.consumer", "claim.wait", "reservation.create",
+	"claim.submit", "claim.consumer", "claim.wait", "reservation.create", "reservation.clone",
 	"binding.static", "binding.dynamic", "attach.begin", "detach.begin", "attach.publish",
 	"reclaim.begin", "reclaim.publish",
 }

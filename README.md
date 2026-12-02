@@ -52,6 +52,7 @@ go test -run '^$' -bench 'Benchmark(StaticPlacement|CapacityView|AttachedRead)$'
 - Provisioning prefers the smallest compatible free static volume and then its stable ID. Dynamic provisioning uses the pool with the most available bytes and breaks ties by zone and pool name. A reserved dynamic plan counts against free capacity before the file is created. The background queue processes pending claims in submission order.
 - Handing a volume to another node in the same zone requires the current attachment credential. Old requests are fenced by both the ledger and the physical marker. A same-node attach can recover the current credential for the trusted operator. Detach requires that credential.
 - `Delete` removes device files and returns pool capacity. The controller keeps binding and operation receipts for lookup. `Retain` leaves the device, its bytes and its capacity charge in place. Released attachments are fenced for both policies.
+- Offline cloning is available for classes that permit dynamic provisioning. A clone claim names an existing source volume (`sourceVolume`, also accepted as `cloneOf`). The source must already be bound and carry no active or pending attachment. The clone is charged one whole source-volume size in the source's own pool and zone, and no device is built unless that charge fits. While the copy runs the source keeps its binding and is fenced from reattachment and reclaim. The target binding is published only after the complete byte range has been copied, and the target then accepts attachment. Retrying the same claim after an interruption resumes the one clone and the one charge. The clone starts with the source's bytes and the two volumes read and write independently afterwards.
 - The controller serializes lifecycle mutations and waits for admitted I/O to drain before mutation. A workspace has one controller owner. Startup resumes committed pending intents. The recovery route also permits operator-driven retries. Recovery can report an individual device failure while continuing other pending operations.
 
 ## HTTP routes
@@ -64,7 +65,7 @@ Writes accepting objects use `application/json`. A path name can also be include
 | `PUT /pools/{name}` | Register inventory with zone and positive byte capacity |
 | `PUT /classes/{name}` | Register a class with binding mode, reclaim policy, provision flag and optional zones |
 | `PUT /static-volumes/{name}` | Register a managed static device using class, pool and bytes |
-| `PUT /claims/{name}` | Submit class and requested bytes |
+| `PUT /claims/{name}` | Submit class and requested bytes; add `sourceVolume` to clone an offline source |
 | `PUT /claims/{name}/consumer` | Set the consumer node |
 | `GET /claims`, `GET /claims/{name}`, `GET /claims/{name}/plan` | Read claim state and preview placement |
 | `POST /claims/{name}/reconcile`, `POST /claims/{name}/release` | Advance one claim or start and complete reclaim |
@@ -90,4 +91,4 @@ The controller writes `state.v1.json` atomically. Device directories under `devi
 
 The first command decodes the native v1 file. The second compares the stopped ledger and device tree and distinguishes legal intermediate states from mismatches. It takes a shared lock and fails if a controller owns the workspace.
 
-The server accepts a repeatable fixture control `-fault point:occurrence:error|exit`. For example, `-fault driver.after.create:1:exit` exits with code 86 after the first real device creation. Checkpoints include `driver.before.create`, `driver.after.attach`, `driver.after.delete`, and `ledger.before.attach.publish`. An error action returns a recoverable error and leaves any already durable facts intact. Configure these switches only for isolated fixture workspaces.
+The server accepts a repeatable fixture control `-fault point:occurrence:error|exit`. For example, `-fault driver.after.create:1:exit` exits with code 86 after the first real device creation. Checkpoints include `driver.before.create`, `driver.before.clone`, `driver.after.clone`, `driver.after.attach`, `driver.after.delete`, and `ledger.before.attach.publish`. An error action returns a recoverable error and leaves any already durable facts intact. Configure these switches only for isolated fixture workspaces.

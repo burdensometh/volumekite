@@ -66,6 +66,9 @@ func (s *State) validateClaims() error {
 		if !ok {
 			return invalid("claim %q refers to unknown class %q", key, c.Class)
 		}
+		if c.SourceVolume != "" && !ValidDeviceID(c.SourceVolume) {
+			return invalid("claim %q has an invalid clone source", key)
+		}
 		if c.Consumer != "" {
 			node, ok := s.Nodes[c.Consumer]
 			if !ok || !ClassAllows(class, node.Zone) {
@@ -137,8 +140,16 @@ func (s *State) validateVolumes() error {
 			return invalid("volume %q has an unknown source", id)
 		}
 		expected := DeviceReceipt{Key: v.CreateKey, Action: "Create", Device: v.Device, Bytes: v.Bytes}
+		if v.Source == Dynamic && v.CloneOf != "" {
+			expected.Action, expected.Source = "Clone", v.CloneOf
+		}
 		if v.CreateKey != "create-"+v.ID || s.DeviceReceipts[v.CreateKey] != expected {
 			return invalid("volume %q has no matching create receipt", id)
+		}
+		if v.CloneOf != "" {
+			if v.Source != Dynamic || !ValidDeviceID(v.CloneOf) || s.Volumes[v.CloneOf].ID == "" {
+				return invalid("volume %q has an invalid clone source", id)
+			}
 		}
 		switch v.Phase {
 		case Available:
@@ -178,10 +189,30 @@ func (s *State) validateOperations() error {
 		id := "d-" + strconv.FormatUint(c.Serial, 10)
 		if !ok || !poolOK || !class.Provision || !ClassAllows(class, r.Zone) ||
 			c.Phase != Reserved || r.Claim != name || r.ClaimRevision != c.Revision ||
-			r.Bytes != c.Bytes || c.Class != r.Class || class.Reclaim != r.Reclaim ||
+			c.Class != r.Class || class.Reclaim != r.Reclaim ||
 			pool.Zone != r.Zone || r.Volume != id || r.Key != "create-"+id ||
 			s.Volumes[id].ID != "" || (c.Consumer != "" && s.Nodes[c.Consumer].Zone != r.Zone) {
 			return invalid("bad reservation for %q", name)
+		}
+		if r.SourceVolume == "" {
+			if c.SourceVolume != "" || r.Bytes != c.Bytes {
+				return invalid("bad reservation for %q", name)
+			}
+			continue
+		}
+		// A clone reservation copies a bound, unattached source volume in the
+		// source's own pool and charges one whole source volume.
+		source := s.Volumes[r.SourceVolume]
+		if c.SourceVolume != r.SourceVolume || r.Bytes != source.Bytes ||
+			c.Bytes > source.Bytes || r.Pool != source.Pool ||
+			source.Phase != Allocated || !s.Attachments[source.ID].Empty() ||
+			s.AttachIntents[source.ID].Key != "" {
+			return invalid("bad clone reservation for %q", name)
+		}
+		for other, pending := range s.Reservations {
+			if other != name && pending.SourceVolume == id {
+				return invalid("clone target %q is reserved as a source", id)
+			}
 		}
 	}
 	for id, intent := range s.StaticIntents {
@@ -273,6 +304,10 @@ func (s *State) validateReceipts() error {
 		case "Create":
 			if !ValidBytes(r.Bytes) || r.Node != "" || r.Epoch != 0 {
 				return invalid("bad create receipt %q", key)
+			}
+		case "Clone":
+			if !ValidBytes(r.Bytes) || r.Node != "" || r.Epoch != 0 || r.Source == "" || !ValidDeviceID(r.Source) {
+				return invalid("bad clone receipt %q", key)
 			}
 		case "Delete":
 			if r.Bytes != 0 || r.Node != "" || r.Epoch != 0 {

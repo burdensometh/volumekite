@@ -71,7 +71,11 @@ func Audit(directory string, state *ledger.State) (AuditReport, error) {
 func expectations(s *ledger.State) map[string]expectation {
 	result := make(map[string]expectation, len(s.Volumes)+len(s.Reservations)+len(s.StaticIntents))
 	for _, r := range s.Reservations {
-		result[r.Volume] = expectation{bytes: r.Bytes, present: true, missing: true, stage: "provisioning"}
+		stage := "provisioning"
+		if r.SourceVolume != "" {
+			stage = "cloning"
+		}
+		result[r.Volume] = expectation{bytes: r.Bytes, present: true, missing: true, stage: stage}
 	}
 	for id, pending := range s.StaticIntents {
 		result[id] = expectation{bytes: pending.Spec.Bytes, present: true, missing: true, stage: "registering"}

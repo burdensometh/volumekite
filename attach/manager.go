@@ -98,6 +98,9 @@ func (m *Manager) target(id, nodeName string) (ledger.Volume, ledger.Attachment,
 		previous = s.Attachments[id]
 		pending = s.AttachIntents[id]
 		node = s.Nodes[nodeName]
+		if s.SourceIsCloning(id) {
+			return fmt.Errorf("%w: volume %q is serving as a clone source", ledger.ErrConflict, id)
+		}
 		return nil
 	})
 	return volume, previous, pending, node, err

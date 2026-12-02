@@ -49,13 +49,17 @@ func Open(directory string, hook ledger.Hook) (*Local, error) {
 	return &Local{directory: path, hook: hook}, nil
 }
 
-func (d *Local) statLock(id string) *sync.Mutex {
+func (d *Local) statLockIndex(id string) int {
 	var hash uint32 = 2166136261
 	for i := 0; i < len(id); i++ {
 		hash ^= uint32(id[i])
 		hash *= 16777619
 	}
-	return &d.locks[hash%uint32(len(d.locks))]
+	return int(hash % uint32(len(d.locks)))
+}
+
+func (d *Local) statLock(id string) *sync.Mutex {
+	return &d.locks[d.statLockIndex(id)]
 }
 
 func (d *Local) checkedPath(id string) (string, error) {

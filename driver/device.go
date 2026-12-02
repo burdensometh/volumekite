@@ -39,10 +39,20 @@ type DeleteRequest struct {
 	Device string
 }
 
+// CloneRequest copies the complete byte contents of an offline source volume
+// into a new target device. The target keeps the source layout and its bytes
+// are independent once the copy finishes.
+type CloneRequest struct {
+	Key    string
+	Source string
+	Layout Layout
+}
+
 // Device owns persistent files and attachment markers. A controller admits
 // only the currently committed session to Read and Write.
 type Device interface {
 	Create(CreateRequest) (ledger.DeviceReceipt, error)
+	Clone(CloneRequest) (ledger.DeviceReceipt, error)
 	Describe(id string) (Layout, error)
 	Connect(ConnectRequest) (ledger.DeviceReceipt, error)
 	Disconnect(DisconnectRequest) (ledger.DeviceReceipt, error)

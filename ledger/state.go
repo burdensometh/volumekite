@@ -112,6 +112,26 @@ type PoolUsage struct {
 	Free     int64 `json:"free"`
 }
 
+// CloneReservation returns the clone reservation that copies the named
+// source volume. A source with an in-flight clone reservation is offline:
+// it is fenced from reattachment and from reclaim until the copy finishes.
+func (s *State) CloneReservation(source string) (Reservation, bool) {
+	if source == "" {
+		return Reservation{}, false
+	}
+	for _, reservation := range s.Reservations {
+		if reservation.SourceVolume == source {
+			return reservation, true
+		}
+	}
+	return Reservation{}, false
+}
+
+func (s *State) SourceIsCloning(source string) bool {
+	_, cloning := s.CloneReservation(source)
+	return cloning
+}
+
 func (s *State) PoolUsage() (map[string]PoolUsage, error) {
 	usage := make(map[string]PoolUsage, len(s.Pools))
 	for key, pool := range s.Pools {

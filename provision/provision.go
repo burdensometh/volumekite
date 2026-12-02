@@ -67,11 +67,11 @@ func (m *Manager) Reserve(name string, req placement.Request, decision placement
 		if !ok || pool.Zone != decision.Zone {
 			return fmt.Errorf("%w: selected pool changed", ledger.ErrConflict)
 		}
-		id := "d-" + strconv.FormatUint(c.Serial, 10)
 		c.Phase = ledger.Reserved
 		c.Reason = ""
 		c.Revision = s.Revision
 		s.Claims[name] = c
+		id := "d-" + strconv.FormatUint(c.Serial, 10)
 		s.Reservations[name] = ledger.Reservation{
 			Key:           "create-" + id,
 			Claim:         name,
@@ -87,6 +87,77 @@ func (m *Manager) Reserve(name string, req placement.Request, decision placement
 	})
 }
 
+// ReserveClone charges one whole source volume against the source's own pool
+// and records the offline copy. Placement is not consulted because the clone
+// stays beside its source.
+func (m *Manager) ReserveClone(name string, req placement.Request, revision uint64, sourceID string) error {
+	return m.store.Update("reservation.clone", name, func(s *ledger.State) error {
+		c := s.Claims[name]
+		if c.Phase != ledger.Pending || c.Revision != revision ||
+			c.Bytes != req.Bytes || c.Class != req.Class.Name || c.SourceVolume != sourceID {
+			return fmt.Errorf("%w: clone claim changed", ledger.ErrConflict)
+		}
+		source, ok := s.Volumes[sourceID]
+		if !ok || source.ID == "" {
+			return fmt.Errorf("%w: clone source volume %q", ledger.ErrNotFound, sourceID)
+		}
+		if err := cloneSourceReady(s, source); err != nil {
+			return err
+		}
+		pool, ok := s.Pools[source.Pool]
+		if !ok || pool.Zone != source.Zone {
+			return fmt.Errorf("%w: clone source pool changed", ledger.ErrConflict)
+		}
+		id := "d-" + strconv.FormatUint(c.Serial, 10)
+		if s.Volumes[id].ID != "" || s.Reservations[name].Key != "" {
+			return fmt.Errorf("%w: clone target %q already exists", ledger.ErrConflict, id)
+		}
+		usage, err := s.PoolUsage()
+		if err != nil {
+			return err
+		}
+		if usage[pool.Name].Free < source.Bytes {
+			return fmt.Errorf("%w: pool %q has %d free bytes, clone of %q needs %d",
+				ledger.ErrExhausted, pool.Name, usage[pool.Name].Free, sourceID, source.Bytes)
+		}
+		c.Phase = ledger.Reserved
+		c.Reason = ""
+		c.Revision = s.Revision
+		s.Claims[name] = c
+		s.Reservations[name] = ledger.Reservation{
+			Key:           "create-" + id,
+			Claim:         name,
+			ClaimRevision: c.Revision,
+			Volume:        id,
+			Class:         c.Class,
+			Pool:          pool.Name,
+			Zone:          pool.Zone,
+			Bytes:         source.Bytes,
+			Reclaim:       req.Class.Reclaim,
+			SourceVolume:  sourceID,
+		}
+		return nil
+	})
+}
+
+// cloneSourceReady enforces the offline-clone preconditions: the source must
+// be bound to its claim and carry no live or pending attachment.
+func cloneSourceReady(s *ledger.State, source ledger.Volume) error {
+	if source.Phase != ledger.Allocated {
+		return fmt.Errorf("%w: clone source %q is %s", ledger.ErrConflict, source.ID, source.Phase)
+	}
+	if !s.Attachments[source.ID].Empty() || s.AttachIntents[source.ID].Key != "" {
+		return fmt.Errorf("%w: clone source %q is or has been attached", ledger.ErrConflict, source.ID)
+	}
+	if _, cloning := s.CloneReservation(source.ID); cloning {
+		return fmt.Errorf("%w: clone source %q is already being cloned", ledger.ErrConflict, source.ID)
+	}
+	if _, reclaiming := s.Reclaims[source.Claim]; reclaiming {
+		return fmt.Errorf("%w: clone source %q is being released", ledger.ErrConflict, source.ID)
+	}
+	return nil
+}
+
 func (m *Manager) Complete(name string) error {
 	var r ledger.Reservation
 	if err := m.store.Inspect(func(s *ledger.State) error {
@@ -98,12 +169,25 @@ func (m *Manager) Complete(name string) error {
 	if r.Key == "" {
 		return fmt.Errorf("%w: reservation for %q", ledger.ErrNotFound, name)
 	}
-	receipt, err := m.device.Create(driver.CreateRequest{
-		Key:    r.Key,
-		Layout: driver.Layout{ID: r.Volume, Bytes: r.Bytes},
-	})
-	if err != nil {
-		return fmt.Errorf("create device for claim %s: %w", name, err)
+	var receipt ledger.DeviceReceipt
+	var err error
+	if r.SourceVolume != "" {
+		receipt, err = m.device.Clone(driver.CloneRequest{
+			Key:    r.Key,
+			Source: r.SourceVolume,
+			Layout: driver.Layout{ID: r.Volume, Bytes: r.Bytes},
+		})
+		if err != nil {
+			return fmt.Errorf("clone device for claim %s: %w", name, err)
+		}
+	} else {
+		receipt, err = m.device.Create(driver.CreateRequest{
+			Key:    r.Key,
+			Layout: driver.Layout{ID: r.Volume, Bytes: r.Bytes},
+		})
+		if err != nil {
+			return fmt.Errorf("create device for claim %s: %w", name, err)
+		}
 	}
 	return m.store.Update("binding.dynamic", name, func(s *ledger.State) error {
 		if s.Reservations[name] != r {
@@ -123,6 +207,7 @@ func (m *Manager) Complete(name string) error {
 			Source:    ledger.Dynamic,
 			Reclaim:   r.Reclaim,
 			CreateKey: r.Key,
+			CloneOf:   r.SourceVolume,
 		}
 		s.PublishBinding(s.Claims[name], v)
 		return nil
