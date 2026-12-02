@@ -48,8 +48,13 @@ func (c *Controller) Plan(name string) (PlanResult, error) {
 			result.Pool, result.Zone, result.VolumeBytes = r.Pool, r.Zone, r.Bytes
 		default:
 			v := s.Volumes[pending.Volume]
+			// A released claim whose retained volume was re-claimed by a
+			// newer claim observes that volume's current owner status.
 			result.Action, result.Volume = "Observe", v.ID
 			result.Pool, result.Zone, result.VolumeBytes = v.Pool, v.Zone, v.Bytes
+			if pending.Phase == ledger.Released && v.Claim != pending.Name {
+				result.Action = "Released"
+			}
 		}
 		return nil
 	})
@@ -62,6 +67,7 @@ func (c *Controller) planPending(s *ledger.State, pending ledger.Claim, result *
 		Class:    s.Classes[pending.Class],
 		Bytes:    pending.Bytes,
 		Consumer: s.Nodes[pending.Consumer],
+		Volume:   pending.VolumeName,
 	}
 	decision, err := c.planner.Choose(s, request)
 	if err != nil {
@@ -72,6 +78,9 @@ func (c *Controller) planPending(s *ledger.State, pending ledger.Claim, result *
 	switch {
 	case decision.Volume != "":
 		result.Action = "BindStatic"
+		if decision.Explicit {
+			result.Action = "ReclaimRetained"
+		}
 		result.VolumeBytes = s.Volumes[decision.Volume].Bytes
 	case decision.Pool != "":
 		result.Action = "Provision"

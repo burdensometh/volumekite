@@ -66,6 +66,9 @@ func (s *State) validateClaims() error {
 		if !ok {
 			return invalid("claim %q refers to unknown class %q", key, c.Class)
 		}
+		if err := s.validateClaimVolumeName(c, class); err != nil {
+			return err
+		}
 		if c.Consumer != "" {
 			node, ok := s.Nodes[c.Consumer]
 			if !ok || !ClassAllows(class, node.Zone) {
@@ -75,6 +78,31 @@ func (s *State) validateClaims() error {
 		if err := s.validateClaimLinks(c); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (s *State) validateClaimVolumeName(c Claim, class StorageClass) error {
+	name := c.VolumeName
+	if name == "" {
+		return nil
+	}
+	if !ValidDeviceID(name) {
+		return invalid("claim %q has invalid volume name %q", c.Name, name)
+	}
+	if c.Phase == Reserved {
+		return invalid("claim %q names a volume but reserved a dynamic device", c.Name)
+	}
+	if c.Volume != "" && c.Volume != name {
+		return invalid("claim %q is bound to %q, not named volume %q", c.Name, c.Volume, name)
+	}
+	// A released claim may have named a volume that was later re-claimed; only
+	// the volume identity and its class must still agree. Explicit claims must
+	// satisfy the named volume's storage class, capacity and topology.
+	v := s.Volumes[name]
+	if v.ID != name || v.Class != class.Name || v.Bytes < c.Bytes ||
+		!ClassAllows(class, v.Zone) || (c.Consumer != "" && s.Nodes[c.Consumer].Zone != v.Zone) {
+		return invalid("claim %q names unknown or incompatible volume %q", c.Name, name)
 	}
 	return nil
 }
@@ -106,9 +134,14 @@ func (s *State) validateClaimLinks(c Claim) error {
 		if reserved || reclaiming || !released || (c.Volume != "") != bound {
 			return invalid("released claim %q has unexpected links", c.Name)
 		}
-		if bound && (v.Claim != c.Name || (v.Phase != Retained && v.Phase != Deleted)) {
+		if bound && v.ID != c.Volume {
 			return invalid("released claim %q has invalid prior volume", c.Name)
 		}
+		if bound && v.Claim == c.Name && v.Phase != Retained && v.Phase != Deleted {
+			return invalid("released claim %q has invalid prior volume", c.Name)
+		}
+		// Otherwise the retained volume has been handed to a new claim and
+		// its Claim/Phase now describe that owner.
 	default:
 		return invalid("unknown phase on claim %q", c.Name)
 	}
@@ -126,11 +159,18 @@ func (s *State) validateVolumes() error {
 		}
 		switch v.Source {
 		case Static:
-			if id[:2] != "s-" {
+			if id[:2] != "s-" || v.FirstClaim != "" {
 				return invalid("static volume %q has dynamic identity", id)
 			}
 		case Dynamic:
-			if id[:2] != "d-" || v.Claim == "" || id != "d-"+strconv.FormatUint(s.Claims[v.Claim].Serial, 10) {
+			// FirstClaim preserves the provisioning owner across retained
+			// re-claims; fall back to the current claim for older snapshots.
+			owner := v.FirstClaim
+			if owner == "" {
+				owner = v.Claim
+			}
+			first := s.Claims[owner]
+			if id[:2] != "d-" || first.Name == "" || id != "d-"+strconv.FormatUint(first.Serial, 10) {
 				return invalid("dynamic volume %q has invalid claim identity", id)
 			}
 		default:
@@ -287,7 +327,13 @@ func (s *State) validateReceipts() error {
 		}
 	}
 	for name, r := range s.Bindings {
-		if name != r.Claim || s.Claims[name].Volume != r.Volume || s.Volumes[r.Volume].Claim != name {
+		claim := s.Claims[name]
+		if name != r.Claim || claim.Volume != r.Volume || s.Volumes[r.Volume].ID != r.Volume {
+			return invalid("orphan binding receipt %q", name)
+		}
+		// A released claim keeps its binding receipt even after the volume
+		// is handed to a new claim; only a live claim must currently own it.
+		if claim.Phase != Released && s.Volumes[r.Volume].Claim != name {
 			return invalid("orphan binding receipt %q", name)
 		}
 	}

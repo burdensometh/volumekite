@@ -273,3 +273,80 @@ func BenchmarkAttachedRead(b *testing.B) {
 	}
 	b.ReportMetric(float64(c.local.Stats().Descriptions-before)/float64(b.N), "describes/op")
 }
+
+func TestRetainedVolumeExplicitReclaimAndSingleBinding(t *testing.T) {
+	path := t.TempDir()
+	c := ready(t, path, nil)
+	bootstrap(t, c)
+	static := must(c.RegisterStatic(ledger.StaticSpec{Name: "reuse", Class: "keep", Pool: "east", Bytes: 8192}))(t)
+	claim(t, c, "original", "keep", 4096)
+	if _, err := c.Reconcile("original"); err != nil {
+		t.Fatal(err)
+	}
+	first := must(c.Binding("original"))(t)
+	if first.Volume != static.ID {
+		t.Fatal(first)
+	}
+	old := session(must(c.Attach(first.Volume, attach.ConnectSpec{Node: "a"}))(t))
+	if err := c.Write(first.Volume, old, 0, []byte("original")); err != nil {
+		t.Fatal(err)
+	}
+	receipt := must(c.Release("original"))(t)
+	if receipt.Policy != ledger.Retain || receipt.Deleted {
+		t.Fatal(receipt)
+	}
+	volume := must(c.Volume(static.ID))(t).Volume
+	if volume.Phase != ledger.Retained {
+		t.Fatal(volume)
+	}
+
+	// Ordinary matching must never select a retained volume. The keep class may
+	// still dynamically provision, so it falls through to a pool instead.
+	claim(t, c, "ordinary", "keep", 4096)
+	ordinary := must(c.Plan("ordinary"))(t)
+	if ordinary.Volume == static.ID || ordinary.Action == "BindStatic" || ordinary.Action == "ReclaimRetained" {
+		t.Fatalf("ordinary matching chose the retained volume: %+v", ordinary)
+	}
+
+	// Two explicit claims naming the same retained volume may race; only one
+	// may bind, and the volume's capacity is charged exactly once.
+	must(c.Submit(ledger.ClaimSpec{Name: "one", Class: "keep", Bytes: 4096, VolumeName: static.ID}))(t)
+	must(c.Submit(ledger.ClaimSpec{Name: "two", Class: "keep", Bytes: 4096, VolumeName: static.ID}))(t)
+	var group sync.WaitGroup
+	results := make([]ReconcileResult, 2)
+	errs := make([]error, 2)
+	for i, name := range []string{"one", "two"} {
+		group.Add(1)
+		go func(i int, name string) {
+			defer group.Done()
+			results[i], errs[i] = c.Reconcile(name)
+		}(i, name)
+	}
+	group.Wait()
+	bound := 0
+	for i, result := range results {
+		if errs[i] == nil && result.Claim.Phase == ledger.Bound && result.Claim.Volume == static.ID {
+			bound++
+		}
+	}
+	if bound != 1 {
+		t.Fatalf("expected one binding, got %d: %v %v", bound, results, errs)
+	}
+	capacity := must(c.Topology(""))(t).Capacity
+	if capacity[0].Used != 8192 {
+		t.Fatalf("capacity charged more than once: %+v", capacity)
+	}
+	// The earlier claim's binding and reclaim receipts remain queryable by key.
+	if got := must(c.Binding("original"))(t); got.Volume != static.ID {
+		t.Fatal(got)
+	}
+	if got := must(c.Reclaim("original"))(t); got.Policy != ledger.Retain {
+		t.Fatal(got)
+	}
+
+	// An attachment to the re-claimed volume reads the original device bytes.
+	active := session(must(c.Attach(static.ID, attach.ConnectSpec{Node: "a"}))(t))
+	if got, err := c.Read(static.ID, active, 0, len("original")); err != nil || string(got) != "original" {
+		t.Fatalf("read original content: %q %v", got, err)
+	}
+}

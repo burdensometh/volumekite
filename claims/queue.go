@@ -20,6 +20,13 @@ func (c *Controller) Submit(spec ledger.ClaimSpec) (ledger.Claim, error) {
 	if !ledger.ValidBytes(spec.Bytes) {
 		return ledger.Claim{}, fmt.Errorf("%w: claim bytes outside supported range", ledger.ErrInvalid)
 	}
+	if spec.VolumeName != "" {
+		normalized, err := ledger.NormalizeVolumeName(spec.VolumeName)
+		if err != nil {
+			return ledger.Claim{}, err
+		}
+		spec.VolumeName = normalized
+	}
 	c.gate.Lock()
 	defer c.gate.Unlock()
 	var existing ledger.Claim
@@ -27,6 +34,16 @@ func (c *Controller) Submit(spec ledger.ClaimSpec) (ledger.Claim, error) {
 		existing = s.Claims[spec.Name]
 		if _, ok := s.Classes[spec.Class]; !ok {
 			return missing("class", spec.Class)
+		}
+		if spec.VolumeName != "" {
+			volume, ok := s.Volumes[spec.VolumeName]
+			if !ok {
+				return missing("volume", spec.VolumeName)
+			}
+			if volume.Class != spec.Class || volume.Bytes < spec.Bytes ||
+				!ledger.ClassAllows(s.Classes[spec.Class], volume.Zone) {
+				return conflict("named volume %q does not satisfy class %q and requested bytes", spec.VolumeName, spec.Class)
+			}
 		}
 		return nil
 	}); err != nil {
@@ -87,6 +104,16 @@ func (c *Controller) SelectConsumer(name, node string) (ledger.Claim, error) {
 		if existing.Phase == ledger.Bound && s.Volumes[existing.Volume].Zone != selected.Zone {
 			return conflict("claim already bound in another zone")
 		}
+		if existing.Phase == ledger.Pending && existing.VolumeName != "" {
+			v := s.Volumes[existing.VolumeName]
+			if v.ID == "" || !ledger.ClassAllows(s.Classes[existing.Class], v.Zone) ||
+				v.Bytes < existing.Bytes || !v.Reclaimable() && v.Claim != existing.Name {
+				return conflict("named volume %q cannot be reclaimed by this claim", existing.VolumeName)
+			}
+			if v.Zone != selected.Zone {
+				return conflict("named volume %q is in another zone", existing.VolumeName)
+			}
+		}
 		result = existing
 		result.Consumer = node
 		result.Revision = s.Revision
@@ -131,6 +158,7 @@ func (c *Controller) reconcile(name string) (ReconcileResult, error) {
 			Class:    s.Classes[current.Class],
 			Bytes:    current.Bytes,
 			Consumer: s.Nodes[current.Consumer],
+			Volume:   current.VolumeName,
 		}
 		var err error
 		decision, err = c.planner.Choose(s, request)

@@ -13,6 +13,7 @@ type Reason string
 const (
 	WaitingForConsumer Reason = "WaitingForConsumer"
 	NoMatchingStatic   Reason = "NoMatchingStaticVolume"
+	NoMatchingVolume   Reason = "NoReclaimableVolume"
 	NoCapacity         Reason = "InsufficientTopologyCapacity"
 )
 
@@ -21,6 +22,10 @@ type Request struct {
 	Class    ledger.StorageClass
 	Bytes    int64
 	Consumer ledger.Node
+	// Volume is set when the claim names a retained volume it wants to
+	// re-claim. Ordinary placement leaves it empty and never considers
+	// retained volumes.
+	Volume string
 }
 
 type Decision struct {
@@ -28,6 +33,7 @@ type Decision struct {
 	Pool           string
 	Zone           string
 	Reason         Reason
+	Explicit       bool
 	StaticExamined int
 	PoolsExamined  int
 }
@@ -43,6 +49,9 @@ func (Planner) Choose(state *ledger.State, req Request) (Decision, error) {
 	}
 	if req.Consumer.Name != "" && !ledger.ClassAllows(req.Class, req.Consumer.Zone) {
 		return Decision{}, fmt.Errorf("%w: consumer %q is outside allowed zones", ledger.ErrConflict, req.Consumer.Name)
+	}
+	if req.Volume != "" {
+		return chooseExplicit(state.Volumes, req), nil
 	}
 	result := chooseStatic(state.Volumes, req)
 	if result.Volume != "" {
@@ -75,6 +84,27 @@ func (Planner) Choose(state *ledger.State, req Request) (Decision, error) {
 	return result, nil
 }
 
+func chooseExplicit(volumes map[string]ledger.Volume, req Request) Decision {
+	if volume, ok := volumes[req.Volume]; ok {
+		if ExplicitMatches(volume, req) {
+			return Decision{
+				Volume: volume.ID, Pool: volume.Pool, Zone: volume.Zone,
+				Explicit: true, StaticExamined: 1,
+			}
+		}
+	}
+	return Decision{Reason: NoMatchingVolume, Explicit: true, StaticExamined: 1}
+}
+
+// ExplicitMatches reports whether a retained volume named by a claim satisfies
+// the claim's class, capacity and topology. Only volumes whose Retain reclaim
+// has completed qualify, so a volume already handed to another claim no longer
+// matches and cannot be bound twice.
+func ExplicitMatches(v ledger.Volume, req Request) bool {
+	return v.ID == req.Volume && v.Reclaimable() &&
+		v.Class == req.Class.Name && v.Bytes >= req.Bytes && zoneMatches(req, v.Zone)
+}
+
 func chooseStatic(volumes map[string]ledger.Volume, req Request) Decision {
 	var best ledger.Volume
 	var examined int
@@ -93,6 +123,16 @@ func chooseStatic(volumes map[string]ledger.Volume, req Request) Decision {
 func StaticMatches(v ledger.Volume, req Request) bool {
 	return v.Source == ledger.Static && v.Phase == ledger.Available &&
 		v.Class == req.Class.Name && v.Bytes >= req.Bytes && zoneMatches(req, v.Zone)
+}
+
+// BindingMatches is the final precondition check when publishing a binding.
+// An explicit claim binds the retained volume it named; any other claim uses
+// ordinary static matching.
+func BindingMatches(v ledger.Volume, req Request) bool {
+	if req.Volume != "" {
+		return ExplicitMatches(v, req)
+	}
+	return StaticMatches(v, req)
 }
 
 func zoneMatches(req Request, zone string) bool {

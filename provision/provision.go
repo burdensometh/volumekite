@@ -23,7 +23,7 @@ func (m *Manager) BindStatic(name string, req placement.Request, decision placem
 	if err != nil {
 		return err
 	}
-	if !placement.StaticMatches(volume, req) || volume.Pool != decision.Pool || volume.Zone != decision.Zone {
+	if !placement.BindingMatches(volume, req) || volume.Pool != decision.Pool || volume.Zone != decision.Zone {
 		return fmt.Errorf("%w: selected static volume %q changed", ledger.ErrConflict, decision.Volume)
 	}
 	return m.store.Update("binding.static", name, func(s *ledger.State) error {
@@ -31,7 +31,9 @@ func (m *Manager) BindStatic(name string, req placement.Request, decision placem
 		if c.Phase != ledger.Pending || c.Revision != revision || s.Volumes[volume.ID] != volume {
 			return fmt.Errorf("%w: static binding preconditions changed", ledger.ErrConflict)
 		}
-		s.PublishBinding(c, volume)
+		if err := s.ClaimVolume(c, volume); err != nil {
+			return err
+		}
 		return nil
 	})
 }
@@ -114,17 +116,20 @@ func (m *Manager) Complete(name string) error {
 		}
 		delete(s.Reservations, name)
 		v := ledger.Volume{
-			ID:        r.Volume,
-			Device:    receipt.Device,
-			Class:     r.Class,
-			Pool:      r.Pool,
-			Zone:      r.Zone,
-			Bytes:     r.Bytes,
-			Source:    ledger.Dynamic,
-			Reclaim:   r.Reclaim,
-			CreateKey: r.Key,
+			ID:         r.Volume,
+			Device:     receipt.Device,
+			Class:      r.Class,
+			Pool:       r.Pool,
+			Zone:       r.Zone,
+			Bytes:      r.Bytes,
+			Source:     ledger.Dynamic,
+			Reclaim:    r.Reclaim,
+			CreateKey:  r.Key,
+			FirstClaim: name,
 		}
-		s.PublishBinding(s.Claims[name], v)
+		if err := s.ClaimVolume(s.Claims[name], v); err != nil {
+			return err
+		}
 		return nil
 	})
 }

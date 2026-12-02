@@ -52,6 +52,37 @@ func TestStaticAndDynamicPlacement(t *testing.T) {
 	}
 }
 
+func TestExplicitReclaimSelectsOnlyRetainedVolume(t *testing.T) {
+	s := ledger.NewState()
+	class := ledger.StorageClass{Name: "keep", Reclaim: ledger.Retain, Provision: true}
+	s.Classes[class.Name] = class
+	s.Pools["east"] = ledger.Pool{Name: "east", Zone: "east", Bytes: 64}
+	retained := ledger.Volume{
+		ID: "s-reuse", Class: "keep", Pool: "east", Zone: "east", Bytes: 16,
+		Source: ledger.Static, Reclaim: ledger.Retain, Phase: ledger.Retained,
+	}
+	s.Volumes[retained.ID] = retained
+	req := Request{Class: class, Bytes: 8, Consumer: ledger.Node{Name: "a", Zone: "east"}, Volume: "s-reuse"}
+	if got, err := (Planner{}).Choose(s, req); err != nil || got.Volume != "s-reuse" || !got.Explicit {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// Ordinary requests never consider a retained volume.
+	req.Volume = ""
+	if got, err := (Planner{}).Choose(s, req); err != nil || got.Volume != "" {
+		t.Fatalf("ordinary request used a retained volume: %+v %v", got, err)
+	}
+	// Once the retained volume is handed to another claim it is no longer
+	// reclaimable, so the second explicit request must not match it.
+	s.Volumes[retained.ID] = ledger.Volume{
+		ID: "s-reuse", Class: "keep", Pool: "east", Zone: "east", Bytes: 16,
+		Source: ledger.Static, Reclaim: ledger.Retain, Phase: ledger.Allocated, Claim: "other",
+	}
+	req.Volume = "s-reuse"
+	if got, err := (Planner{}).Choose(s, req); err != nil || got.Reason != NoMatchingVolume {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
 func BenchmarkStaticPlacement(b *testing.B) {
 	state := ledger.NewState()
 	for i := 0; i < 4096; i++ {

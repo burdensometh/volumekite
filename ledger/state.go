@@ -66,7 +66,31 @@ func (s *State) PutDeviceReceipt(r DeviceReceipt) error {
 	return nil
 }
 
-func (s *State) PublishBinding(claim Claim, volume Volume) {
+// ClaimVolume binds claim to volume. The volume is either a fresh Available
+// static volume or a Retained volume whose Retain reclaim has completed; in
+// the latter case the very same volume record is reused so its capacity is
+// charged once, its device is unchanged, and its original create key and
+// first-owner identity survive. A binding receipt is published per claim, so
+// the earlier claim's receipt remains queryable by its own key.
+func (s *State) ClaimVolume(claim Claim, volume Volume) error {
+	current := s.Volumes[volume.ID]
+	switch {
+	case current.ID == "":
+		// A dynamically provisioned volume is created as it binds.
+		if volume.Source != Dynamic {
+			return fmt.Errorf("%w: volume %q", ErrNotFound, volume.ID)
+		}
+	case current.Phase == Available:
+		if current.Claim != "" {
+			return fmt.Errorf("%w: available volume %q already has a claim", ErrConflict, volume.ID)
+		}
+	case current.Reclaimable():
+		if current.Claim == claim.Name {
+			return fmt.Errorf("%w: volume %q is still held by claim %q", ErrConflict, volume.ID, current.Claim)
+		}
+	default:
+		return fmt.Errorf("%w: volume %q is %s", ErrConflict, volume.ID, current.Phase)
+	}
 	claim.Phase = Bound
 	claim.Volume = volume.ID
 	claim.Reason = ""
@@ -86,6 +110,7 @@ func (s *State) PublishBinding(claim Claim, volume Volume) {
 		CreateKey: volume.CreateKey,
 		Revision:  s.Revision,
 	}
+	return nil
 }
 
 func (s *State) EventsAfter(revision uint64) ([]Event, bool) {

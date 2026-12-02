@@ -80,10 +80,14 @@ type StorageClass struct {
 	Provision bool          `json:"provision"`
 }
 
+// ClaimSpec may name a retained volume explicitly through VolumeName. The
+// name is canonical volume identity ("s-ready" or "d-3"); a bare static
+// registration name is normalized to its "s-" identity on submission.
 type ClaimSpec struct {
-	Name  string `json:"name"`
-	Class string `json:"class"`
-	Bytes int64  `json:"bytes"`
+	Name       string `json:"name"`
+	Class      string `json:"class"`
+	Bytes      int64  `json:"bytes"`
+	VolumeName string `json:"volumeName,omitempty"`
 }
 
 type Claim struct {
@@ -104,17 +108,18 @@ type StaticSpec struct {
 }
 
 type Volume struct {
-	ID        string        `json:"id"`
-	Class     string        `json:"class"`
-	Pool      string        `json:"pool"`
-	Zone      string        `json:"zone"`
-	Bytes     int64         `json:"bytes"`
-	Source    Source        `json:"source"`
-	Reclaim   ReclaimPolicy `json:"reclaim"`
-	Phase     VolumePhase   `json:"phase"`
-	Claim     string        `json:"claim,omitempty"`
-	Device    string        `json:"device"`
-	CreateKey string        `json:"createKey"`
+	ID         string        `json:"id"`
+	Class      string        `json:"class"`
+	Pool       string        `json:"pool"`
+	Zone       string        `json:"zone"`
+	Bytes      int64         `json:"bytes"`
+	Source     Source        `json:"source"`
+	Reclaim    ReclaimPolicy `json:"reclaim"`
+	Phase      VolumePhase   `json:"phase"`
+	Claim      string        `json:"claim,omitempty"`
+	FirstClaim string        `json:"firstClaim,omitempty"`
+	Device     string        `json:"device"`
+	CreateKey  string        `json:"createKey"`
 }
 
 type Reservation struct {
@@ -254,6 +259,19 @@ func ValidDeviceID(id string) bool {
 	return ok && (prefix == "d" || prefix == "s") && ValidName(value)
 }
 
+// NormalizeVolumeName resolves an explicitly named volume. Both the canonical
+// device identity and the bare static registration name are accepted; dynamic
+// volumes must use their "d-" identity.
+func NormalizeVolumeName(value string) (string, error) {
+	if ValidDeviceID(value) {
+		return value, nil
+	}
+	if ValidName(value) {
+		return "s-" + value, nil
+	}
+	return "", fmt.Errorf("%w: volume name %q must be a volume ID or a static volume name", ErrInvalid, value)
+}
+
 func ValidPolicy(p ReclaimPolicy) bool {
 	return p == Delete || p == Retain
 }
@@ -292,6 +310,12 @@ func ClassAllows(class StorageClass, zone string) bool {
 
 func (v Volume) OccupiesPool() bool {
 	return v.Phase != Deleted
+}
+
+// Reclaimable reports whether the volume finished a Retain reclaim and may be
+// handed to a newly submitted claim that names it explicitly.
+func (v Volume) Reclaimable() bool {
+	return v.Phase == Retained && v.Reclaim == Retain
 }
 
 func (a Attachment) Empty() bool {
