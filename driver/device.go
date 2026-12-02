@@ -39,6 +39,34 @@ type DeleteRequest struct {
 	Device string
 }
 
+// SnapshotRequest names one snapshot of a volume. The name is unique within
+// the volume and makes create and delete idempotent.
+type SnapshotRequest struct {
+	Volume string
+	Name   string
+}
+
+type SnapshotInfo struct {
+	Volume string `json:"volume"`
+	Name   string `json:"name"`
+	Bytes  int64  `json:"bytes"`
+}
+
+type SnapshotConnectRequest struct {
+	Key      string
+	Volume   string
+	Name     string
+	Target   Access
+	Previous Access
+}
+
+type SnapshotDisconnectRequest struct {
+	Key      string
+	Volume   string
+	Name     string
+	Previous Access
+}
+
 // Device owns persistent files and attachment markers. A controller admits
 // only the currently committed session to Read and Write.
 type Device interface {
@@ -49,6 +77,13 @@ type Device interface {
 	Delete(DeleteRequest) (ledger.DeviceReceipt, error)
 	Read(id string, access Access, offset int64, out []byte) error
 	Write(id string, access Access, offset int64, data []byte) error
+	SnapshotCreate(SnapshotRequest) (SnapshotInfo, error)
+	SnapshotDelete(SnapshotRequest) (SnapshotInfo, error)
+	SnapshotDescribe(volume, name string) (SnapshotInfo, error)
+	SnapshotList(volume string) ([]SnapshotInfo, error)
+	SnapshotConnect(SnapshotConnectRequest) error
+	SnapshotDisconnect(SnapshotDisconnectRequest) error
+	SnapshotRead(volume, name string, access Access, offset int64, out []byte) error
 }
 
 type Stats struct {

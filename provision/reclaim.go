@@ -23,6 +23,15 @@ func (m *Manager) BeginRelease(name string) error {
 			if _, pending := s.AttachIntents[v.ID]; pending {
 				return fmt.Errorf("%w: attachment transition on %q", ledger.ErrConflict, v.ID)
 			}
+			// Retained snapshots keep referencing the volume's blocks, so a
+			// Delete reclaim must wait until they are removed.
+			if v.Reclaim == ledger.Delete {
+				for key, snap := range s.Snapshots {
+					if snap.Volume == v.ID {
+						return fmt.Errorf("%w: snapshot %q still references volume %q", ledger.ErrConflict, key, v.ID)
+					}
+				}
+			}
 			c.Phase = ledger.Releasing
 			c.Revision = s.Revision
 			v.Phase = ledger.Reclaiming

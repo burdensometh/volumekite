@@ -65,13 +65,43 @@ func (d *Local) Write(id string, access Access, offset int64, data []byte) error
 		return err
 	}
 	if len(data) != 0 {
-		if err := writeData(filepath.Join(dir, dataFile), offset, data); err != nil {
+		if err := d.writeDataPreserving(dir, offset, data); err != nil {
 			return err
 		}
 	}
 	d.writes.Add(1)
 	d.bytesWritten.Add(uint64(len(data)))
 	return ledger.Checkpoint(d.hook, "driver.after.write")
+}
+
+// writeDataPreserving copies the pre-image of every block the write touches
+// into each snapshot that has not captured it yet, so no snapshot ever observes
+// a torn or overwritten page. Cross-page writes are preserved atomically here:
+// all pre-images are durable before the first live byte changes, all under the
+// volume's stat lock.
+func (d *Local) writeDataPreserving(dir string, offset int64, data []byte) error {
+	first, last := blockRange(offset, int64(len(data)))
+	pending, err := d.snapshotBlockDirs(dir, first, last)
+	if err != nil {
+		return err
+	}
+	live, err := os.OpenFile(filepath.Join(dir, dataFile), os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer live.Close()
+	if len(pending) != 0 {
+		if err := d.preserveBlocks(live, pending); err != nil {
+			return err
+		}
+	}
+	if n, err := live.WriteAt(data, offset); err != nil || n != len(data) {
+		if err != nil {
+			return err
+		}
+		return io.ErrShortWrite
+	}
+	return live.Sync()
 }
 
 func (d *Local) authorize(dir, id string, access Access) (Layout, error) {

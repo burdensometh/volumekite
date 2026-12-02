@@ -46,6 +46,24 @@ python3 examples/demo.py ./volumekite
 go test -run '^$' -bench 'Benchmark(StaticPlacement|CapacityView|AttachedRead)$' -benchtime=200ms -benchmem ./...
 ```
 
+## Snapshots
+
+A bound volume can be snapshotted while it is attached and being written, without pausing writes or copying the whole device. A snapshot records one committed write boundary: bytes that change after the snapshot was taken live in the volume's copy-on-write pre-image store, so the snapshot keeps returning the bytes it saw and reads never tear a cross-page write. Writes are only ever made to the live volume; snapshots are read-only.
+
+```sh
+./volumekite snapshot -action create -volume d-1 -name backup
+./volumekite snapshot -action attach -volume d-1 -name backup -node worker-a -session ./backup.json
+./volumekite snapshot-read -session ./backup.json -name backup -offset 0 -length 4096 -file copy
+```
+
+Copy-on-write granularity is 4096 bytes. Before a live write changes any block, the pre-image of each block it touches is copied into every snapshot that has not captured it yet, made durable, and then the live bytes are overwritten. Unchanged blocks are shared between the volume and every snapshot, so a snapshot costs O(bytes changed since it was taken), not O(volume). Cross-page and multi-page writes preserve every block they straddle, so a snapshot never observes a partial write.
+
+- Snapshot names are unique within a volume. Re-sending a create for the same name returns the existing snapshot instead of allocating another, so a lost reply is safe to retry.
+- Snapshots are read-only and independently attachable with their own epoch space; attaching one never disturbs the source volume's attachment epoch or write credentials. Reads use the same `VolumeKite-Node`, `VolumeKite-Epoch` and `Authorization` headers and the same 1 MiB request limit.
+- Deleting one snapshot never affects another snapshot or the live volume, because each snapshot's pre-images live in its own directory. A snapshot that is attached must be detached first.
+- A `Delete` reclaim of a bound volume waits until every snapshot referencing the volume is removed. A `Retain` reclaim keeps the snapshot bytes with the retained device.
+- Snapshot state survives restart. A create is durable physically before its ledger record is published and a delete is durable in the ledger before its files are removed, so startup can finish either direction; any physical snapshot with no ledger record is swept on recovery while a referenced snapshot is never removed.
+
 ## Placement and reclaim
 
 - A storage class chooses `Immediate` or `WaitForConsumer`, its allowed zones, dynamic provisioning permission, and `Delete` or `Retain`. Static inventory participates in both binding modes.
@@ -73,6 +91,12 @@ Writes accepting objects use `application/json`. A path name can also be include
 | `POST /volumes/{name}/attach`, `POST /volumes/{name}/detach` | Attach with node and optional previous credential, or detach with node, epoch and token |
 | `GET /volumes/{name}/data?offset=0&length=12` | Read a byte range |
 | `PUT /volumes/{name}/data?offset=0` | Write octet-stream bytes |
+| `GET /snapshots`, `GET /volumes/{name}/snapshots` | List snapshots |
+| `PUT /volumes/{name}/snapshots/{snapshot}` | Create a snapshot of a live volume (idempotent by name) |
+| `GET /volumes/{name}/snapshots/{snapshot}` | Inspect one snapshot and its active reader |
+| `DELETE /volumes/{name}/snapshots/{snapshot}` | Delete one snapshot (detached only) |
+| `POST /volumes/{name}/snapshots/{snapshot}/attach`, `POST .../detach` | Attach a read-only reader, or detach with node, epoch and token |
+| `GET /volumes/{name}/snapshots/{snapshot}/data?offset=0&length=12` | Read a snapshot byte range |
 | `GET /device-receipts/{key}` | Inspect a physical operation receipt |
 | `GET /status`, `GET /topology?zone=east`, `GET /events?after=0` | Inspect metrics, topology and bounded event history |
 | `POST /tick`, `POST /recover` | Reconcile the queue or resume only durable operations |
@@ -81,7 +105,7 @@ Data requests use the `VolumeKite-Node` and `VolumeKite-Epoch` headers and `Auth
 
 ## State and recovery
 
-The controller writes `state.v1.json` atomically. Device directories under `devices/` contain metadata, a sparse `data.bin`, and an attachment marker once it has been used. The state file stores credentials for live and pending attachments. Keep it together with the matching device directory and private controller lock when copying a stopped fixture. An attach marker update or device creation can become durable before its ledger receipt. A restart reads the original v1 intent and completes the corresponding operation against the same device.
+The controller writes `state.v1.json` atomically. Device directories under `devices/` contain metadata, a sparse `data.bin`, and an attachment marker once it has been used. A device with snapshots also has a `snapshots/<name>/` directory holding that snapshot's pre-image blocks and coverage map. The state file stores credentials for live and pending attachments, including snapshot readers. Keep it together with the matching device directory and private controller lock when copying a stopped fixture. An attach marker update or device creation can become durable before its ledger receipt. A restart reads the original v1 intent and completes the corresponding operation against the same device.
 
 ```sh
 ./volumekite verify-v1 -file ./state/state.v1.json

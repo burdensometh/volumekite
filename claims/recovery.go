@@ -58,6 +58,11 @@ func (c *Controller) recover() (Cycle, error) {
 		_, err := c.attach.Complete(id)
 		result.record("attachment", id, "", err)
 	}
+	// Finish snapshot side work (pending readers and orphan storage) before
+	// reclaims, so a finished Delete reclaim never sees a stale snapshot.
+	if err := c.snapshot.Recover(); err != nil {
+		result.record("snapshot", "", "", err)
+	}
 	for _, name := range slices.Sorted(maps.Keys(snapshot.Reclaims)) {
 		_, err := c.provision.CompleteRelease(name)
 		result.record("reclaim", name, "", err)

@@ -118,6 +118,13 @@ func (d *Local) deleteFiles(dir, id string) error {
 		if access.Node != "" {
 			return fmt.Errorf("%w: device %q is attached", ledger.ErrConflict, id)
 		}
+		// Snapshots share the live data.bin and may still be independently
+		// attached, so the volume cannot be unlinked while any survive.
+		if snapshots, err := listSnapshots(dir); err != nil {
+			return err
+		} else if len(snapshots) != 0 {
+			return fmt.Errorf("%w: device %q still has %d snapshot(s)", ledger.ErrConflict, id, len(snapshots))
+		}
 		if _, err := os.Lstat(trash); !errors.Is(err, fs.ErrNotExist) {
 			if err != nil {
 				return err

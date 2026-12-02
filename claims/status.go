@@ -35,6 +35,8 @@ type Status struct {
 	Attaching     int          `json:"attaching"`
 	Reclaiming    int          `json:"reclaiming"`
 	Active        int          `json:"active"`
+	Snapshots     int          `json:"snapshots"`
+	SnapshotsBusy int          `json:"snapshotsAttached"`
 	Driver        driver.Stats `json:"driver"`
 }
 
@@ -197,6 +199,8 @@ func (c *Controller) Status() (Status, error) {
 			Registrations: len(s.StaticIntents),
 			Attaching:     len(s.AttachIntents),
 			Reclaiming:    len(s.Reclaims),
+			Snapshots:     len(s.Snapshots),
+			SnapshotsBusy: len(s.SnapAttachments),
 			Driver:        c.local.Stats(),
 		}
 		for _, claim := range s.Claims {

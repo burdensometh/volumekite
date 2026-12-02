@@ -39,10 +39,31 @@ func DecodeV1(reader io.Reader) (*State, error) {
 	if err := d.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return nil, errors.New("v1 state must contain one JSON document")
 	}
+	// Snapshot collections were added after the first v1 fixtures; a state
+	// written before they existed omits them, so seed empty maps rather than
+	// rejecting an otherwise valid file.
+	state.normalizeCollections()
 	if err := state.Validate(); err != nil {
 		return nil, fmt.Errorf("validate v1 state: %w", err)
 	}
 	return &state, nil
+}
+
+// normalizeCollections fills any nil collection with an empty map so older v1
+// documents that predate a field remain loadable.
+func (s *State) normalizeCollections() {
+	if s.Snapshots == nil {
+		s.Snapshots = make(map[string]Snapshot)
+	}
+	if s.SnapAttachments == nil {
+		s.SnapAttachments = make(map[string]SnapshotAttachment)
+	}
+	if s.SnapAttachIntents == nil {
+		s.SnapAttachIntents = make(map[string]SnapshotAttachIntent)
+	}
+	if s.SnapEpochs == nil {
+		s.SnapEpochs = make(map[string]uint64)
+	}
 }
 
 func EncodeV1(writer io.Writer, state *State) error {

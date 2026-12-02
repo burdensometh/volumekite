@@ -12,13 +12,18 @@ import (
 	"volumekite/ledger"
 )
 
-var driverOperations = []string{"create", "attach", "detach", "delete", "read", "write"}
+var driverOperations = []string{
+	"create", "attach", "detach", "delete", "read", "write",
+	"snapshot.create", "snapshot.delete", "snapshot.attach", "snapshot.detach",
+}
 
 var transactions = []string{
 	"node.create", "pool.create", "class.create", "static.reserve", "static.publish",
 	"claim.submit", "claim.consumer", "claim.wait", "reservation.create",
 	"binding.static", "binding.dynamic", "attach.begin", "detach.begin", "attach.publish",
 	"reclaim.begin", "reclaim.publish",
+	"snapshot.publish", "snapshot.delete",
+	"snapshot.attach.begin", "snapshot.attach.publish", "snapshot.detach",
 }
 
 type faultSpec struct {
@@ -93,8 +98,10 @@ func validPoint(point string) bool {
 	if !ok {
 		return false
 	}
+	// The operation is everything after the before/after marker, so it may
+	// itself contain dots, e.g. "snapshot.create".
 	position, op, ok := strings.Cut(rest, ".")
-	if !ok || (position != "before" && position != "after") {
+	if !ok || (position != "before" && position != "after") || op == "" {
 		return false
 	}
 	switch family {

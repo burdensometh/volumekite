@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -198,6 +199,52 @@ type ReclaimReceipt struct {
 	Revision uint64        `json:"revision"`
 }
 
+// Snapshot is an immutable, read-only view of a volume at one committed write
+// boundary. It shares the volume's unchanged blocks and privately owns the
+// pre-images of every block the volume overwrites after the snapshot exists.
+// The name is unique within its volume, so creation is idempotent. The
+// physical snapshot is armed before this record is published, so the recorded
+// bytes can never drift forward.
+type Snapshot struct {
+	Name     string `json:"name"`
+	Volume   string `json:"volume"`
+	Bytes    int64  `json:"bytes"`
+	Revision uint64 `json:"revision"`
+}
+
+// SnapshotAttachment fences one read-only reader of a snapshot. Snapshot
+// attachments carry their own epoch space and never change the source
+// volume's attachment epoch.
+type SnapshotAttachment struct {
+	Volume    string `json:"volume"`
+	Name      string `json:"name"`
+	Node      string `json:"node"`
+	Epoch     uint64 `json:"epoch"`
+	Token     string `json:"token"`
+	AttachKey string `json:"attachKey"`
+}
+
+type SnapshotAttachIntent struct {
+	Action   AttachAction       `json:"action"`
+	Key      string             `json:"key"`
+	Volume   string             `json:"volume"`
+	Name     string             `json:"name"`
+	Target   SnapshotAttachment `json:"target"`
+	Previous SnapshotAttachment `json:"previous"`
+}
+
+func SnapshotKey(volume, name string) string {
+	return volume + "/" + name
+}
+
+func SnapshotAttachKey(volume, name string, epoch uint64) string {
+	return "snap-attach-" + volume + "-" + name + "-" + strconv.FormatUint(epoch, 10)
+}
+
+func (a SnapshotAttachment) Empty() bool {
+	return a == (SnapshotAttachment{})
+}
+
 type Event struct {
 	Revision uint64    `json:"revision"`
 	At       time.Time `json:"at"`
@@ -206,25 +253,29 @@ type Event struct {
 }
 
 type State struct {
-	Version           int                         `json:"version"`
-	Revision          uint64                      `json:"revision"`
-	Sequence          uint64                      `json:"sequence"`
-	Nodes             map[string]Node             `json:"nodes"`
-	Pools             map[string]Pool             `json:"pools"`
-	Classes           map[string]StorageClass     `json:"classes"`
-	Claims            map[string]Claim            `json:"claims"`
-	Volumes           map[string]Volume           `json:"volumes"`
-	Reservations      map[string]Reservation      `json:"reservations"`
-	StaticIntents     map[string]StaticIntent     `json:"staticIntents"`
-	Attachments       map[string]Attachment       `json:"attachments"`
-	AttachIntents     map[string]AttachIntent     `json:"attachIntents"`
-	Epochs            map[string]uint64           `json:"epochs"`
-	Reclaims          map[string]ReclaimIntent    `json:"reclaims"`
-	DeviceReceipts    map[string]DeviceReceipt    `json:"deviceReceipts"`
-	Bindings          map[string]BindingReceipt   `json:"bindings"`
-	ReleaseReceipts   map[string]ReclaimReceipt   `json:"releaseReceipts"`
-	AttachmentChanges map[string]AttachmentChange `json:"attachmentChanges"`
-	Events            []Event                     `json:"events"`
+	Version           int                             `json:"version"`
+	Revision          uint64                          `json:"revision"`
+	Sequence          uint64                          `json:"sequence"`
+	Nodes             map[string]Node                 `json:"nodes"`
+	Pools             map[string]Pool                 `json:"pools"`
+	Classes           map[string]StorageClass         `json:"classes"`
+	Claims            map[string]Claim                `json:"claims"`
+	Volumes           map[string]Volume               `json:"volumes"`
+	Reservations      map[string]Reservation          `json:"reservations"`
+	StaticIntents     map[string]StaticIntent         `json:"staticIntents"`
+	Attachments       map[string]Attachment           `json:"attachments"`
+	AttachIntents     map[string]AttachIntent         `json:"attachIntents"`
+	Epochs            map[string]uint64               `json:"epochs"`
+	Reclaims          map[string]ReclaimIntent        `json:"reclaims"`
+	DeviceReceipts    map[string]DeviceReceipt        `json:"deviceReceipts"`
+	Bindings          map[string]BindingReceipt       `json:"bindings"`
+	ReleaseReceipts   map[string]ReclaimReceipt       `json:"releaseReceipts"`
+	AttachmentChanges map[string]AttachmentChange     `json:"attachmentChanges"`
+	Snapshots         map[string]Snapshot             `json:"snapshots"`
+	SnapAttachments   map[string]SnapshotAttachment   `json:"snapAttachments"`
+	SnapAttachIntents map[string]SnapshotAttachIntent `json:"snapAttachIntents"`
+	SnapEpochs        map[string]uint64               `json:"snapEpochs"`
+	Events            []Event                         `json:"events"`
 }
 
 func ValidName(value string) bool {

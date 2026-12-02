@@ -11,6 +11,7 @@ import (
 	"volumekite/ledger"
 	"volumekite/placement"
 	"volumekite/provision"
+	"volumekite/snapshot"
 )
 
 type Options struct {
@@ -24,6 +25,7 @@ type Controller struct {
 	local     *driver.Local
 	provision *provision.Manager
 	attach    *attach.Manager
+	snapshot  *snapshot.Manager
 	planner   placement.Planner
 }
 
@@ -42,6 +44,7 @@ func Open(path string, options Options) (*Controller, error) {
 		local:     local,
 		provision: provision.New(store, local),
 		attach:    attach.New(store, local),
+		snapshot:  snapshot.New(store, local),
 	}, nil
 }
 

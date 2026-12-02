@@ -26,6 +26,10 @@ func NewState() *State {
 		Bindings:          make(map[string]BindingReceipt),
 		ReleaseReceipts:   make(map[string]ReclaimReceipt),
 		AttachmentChanges: make(map[string]AttachmentChange),
+		Snapshots:         make(map[string]Snapshot),
+		SnapAttachments:   make(map[string]SnapshotAttachment),
+		SnapAttachIntents: make(map[string]SnapshotAttachIntent),
+		SnapEpochs:        make(map[string]uint64),
 		Events:            make([]Event, 0),
 	}
 }
@@ -51,6 +55,10 @@ func (s *State) Clone() *State {
 	out.Bindings = maps.Clone(s.Bindings)
 	out.ReleaseReceipts = maps.Clone(s.ReleaseReceipts)
 	out.AttachmentChanges = maps.Clone(s.AttachmentChanges)
+	out.Snapshots = maps.Clone(s.Snapshots)
+	out.SnapAttachments = maps.Clone(s.SnapAttachments)
+	out.SnapAttachIntents = maps.Clone(s.SnapAttachIntents)
+	out.SnapEpochs = maps.Clone(s.SnapEpochs)
 	out.Events = slices.Clone(s.Events)
 	return &out
 }

@@ -18,12 +18,15 @@ func (s *State) Validate() error {
 		s.Volumes == nil || s.Reservations == nil || s.StaticIntents == nil ||
 		s.Attachments == nil || s.AttachIntents == nil || s.Epochs == nil ||
 		s.Reclaims == nil || s.DeviceReceipts == nil || s.Bindings == nil ||
-		s.ReleaseReceipts == nil || s.AttachmentChanges == nil || s.Events == nil {
+		s.ReleaseReceipts == nil || s.AttachmentChanges == nil || s.Events == nil ||
+		s.Snapshots == nil || s.SnapAttachments == nil ||
+		s.SnapAttachIntents == nil || s.SnapEpochs == nil {
 		return invalid("v1 collections are required")
 	}
 	for _, check := range []func() error{
 		s.validateTopology, s.validateClaims, s.validateVolumes,
-		s.validateOperations, s.validateAttachments, s.validateReceipts, s.validateAttachmentChanges, s.validateEvents,
+		s.validateOperations, s.validateAttachments, s.validateReceipts, s.validateAttachmentChanges,
+		s.validateSnapshots, s.validateEvents,
 	} {
 		if err := check(); err != nil {
 			return err
@@ -303,6 +306,50 @@ func (s *State) validateReceipts() error {
 			}
 		} else if v := s.Volumes[r.Volume]; v.Reclaim != r.Policy || r.Deleted != (v.Phase == Deleted) {
 			return invalid("bad release result on volume %q", r.Volume)
+		}
+	}
+	return nil
+}
+
+func (s *State) validateSnapshots() error {
+	for key, snap := range s.Snapshots {
+		if key != SnapshotKey(snap.Volume, snap.Name) || !ValidName(snap.Name) || !ValidName(snap.Volume) {
+			return invalid("invalid snapshot %q", key)
+		}
+		v := s.Volumes[snap.Volume]
+		if v.ID == "" || snap.Bytes != v.Bytes || snap.Revision == 0 || snap.Revision > s.Revision {
+			return invalid("invalid snapshot %q", key)
+		}
+		if v.Phase != Allocated && v.Phase != Reclaiming && v.Phase != Retained {
+			return invalid("snapshot %q refers to a volume without live bytes", key)
+		}
+	}
+	for key, a := range s.SnapAttachments {
+		snap, ok := s.Snapshots[key]
+		if !ok || a.Volume != snap.Volume || a.Name != snap.Name ||
+			s.Nodes[a.Node].Name == "" || a.Epoch == 0 || a.Token == "" ||
+			a.AttachKey != SnapshotAttachKey(a.Volume, a.Name, a.Epoch) || a.Epoch > s.SnapEpochs[key] {
+			return invalid("invalid snapshot attachment %q", key)
+		}
+	}
+	for key, intent := range s.SnapAttachIntents {
+		snap, ok := s.Snapshots[key]
+		if !ok {
+			return invalid("snapshot attach intent %q refers to an unknown snapshot", key)
+		}
+		if intent.Action != Connect || intent.Key != intent.Target.AttachKey ||
+			intent.Target.Volume != snap.Volume || intent.Target.Name != snap.Name ||
+			s.Nodes[intent.Target.Node].Name == "" || intent.Target.Token == "" ||
+			intent.Target.Epoch <= intent.Previous.Epoch || intent.Target.Epoch != s.SnapEpochs[key] {
+			return invalid("invalid snapshot attach intent %q", key)
+		}
+		if intent.Previous.Volume != "" && s.SnapAttachments[key] != intent.Previous {
+			return invalid("snapshot attach intent %q lost its previous attachment", key)
+		}
+	}
+	for key, epoch := range s.SnapEpochs {
+		if _, ok := s.Snapshots[key]; !ok || epoch == 0 {
+			return invalid("bad snapshot attach epoch for %q", key)
 		}
 	}
 	return nil
