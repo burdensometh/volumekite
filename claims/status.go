@@ -17,11 +17,19 @@ type AttachmentStatus struct {
 	AttachKey string `json:"attachKey"`
 }
 
+type ExpansionStatus struct {
+	Key       string `json:"key"`
+	FromBytes int64  `json:"fromBytes"`
+	ToBytes   int64  `json:"toBytes"`
+	Published bool   `json:"published"`
+}
+
 type VolumeStatus struct {
 	Volume    ledger.Volume     `json:"volume"`
 	Active    *AttachmentStatus `json:"active,omitempty"`
 	Pending   string            `json:"pending,omitempty"`
 	NextEpoch uint64            `json:"nextEpoch,omitempty"`
+	Expansion *ExpansionStatus  `json:"expansion,omitempty"`
 }
 
 type Status struct {
@@ -34,6 +42,7 @@ type Status struct {
 	Registrations int          `json:"registrations"`
 	Attaching     int          `json:"attaching"`
 	Reclaiming    int          `json:"reclaiming"`
+	Expanding     int          `json:"expanding"`
 	Active        int          `json:"active"`
 	Driver        driver.Stats `json:"driver"`
 }
@@ -98,6 +107,15 @@ func volumeStatus(s *ledger.State, id string) VolumeStatus {
 	if intent := s.AttachIntents[id]; intent.Key != "" {
 		result.Pending = string(intent.Action)
 		result.NextEpoch = intent.Target.Epoch
+	}
+	if growth := s.Expansions[id]; growth.Key != "" {
+		_, published := s.DeviceReceipts[growth.Key]
+		result.Expansion = &ExpansionStatus{
+			Key:       growth.Key,
+			FromBytes: growth.FromBytes,
+			ToBytes:   growth.ToBytes,
+			Published: published,
+		}
 	}
 	return result
 }
@@ -197,6 +215,7 @@ func (c *Controller) Status() (Status, error) {
 			Registrations: len(s.StaticIntents),
 			Attaching:     len(s.AttachIntents),
 			Reclaiming:    len(s.Reclaims),
+			Expanding:     len(s.Expansions),
 			Driver:        c.local.Stats(),
 		}
 		for _, claim := range s.Claims {

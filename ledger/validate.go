@@ -1,8 +1,10 @@
 package ledger
 
 import (
+	"cmp"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 )
 
@@ -17,13 +19,14 @@ func (s *State) Validate() error {
 	if s.Nodes == nil || s.Pools == nil || s.Classes == nil || s.Claims == nil ||
 		s.Volumes == nil || s.Reservations == nil || s.StaticIntents == nil ||
 		s.Attachments == nil || s.AttachIntents == nil || s.Epochs == nil ||
-		s.Reclaims == nil || s.DeviceReceipts == nil || s.Bindings == nil ||
+		s.Reclaims == nil || s.Expansions == nil || s.DeviceReceipts == nil || s.Bindings == nil ||
 		s.ReleaseReceipts == nil || s.AttachmentChanges == nil || s.Events == nil {
 		return invalid("v1 collections are required")
 	}
 	for _, check := range []func() error{
 		s.validateTopology, s.validateClaims, s.validateVolumes,
-		s.validateOperations, s.validateAttachments, s.validateReceipts, s.validateAttachmentChanges, s.validateEvents,
+		s.validateOperations, s.validateAttachments, s.validateReceipts,
+		s.validateExpansions, s.validateAttachmentChanges, s.validateEvents,
 	} {
 		if err := check(); err != nil {
 			return err
@@ -136,8 +139,16 @@ func (s *State) validateVolumes() error {
 		default:
 			return invalid("volume %q has an unknown source", id)
 		}
-		expected := DeviceReceipt{Key: v.CreateKey, Action: "Create", Device: v.Device, Bytes: v.Bytes}
-		if v.CreateKey != "create-"+v.ID || s.DeviceReceipts[v.CreateKey] != expected {
+		if growth, pending := s.Expansions[id]; pending && (growth.Volume != id || growth.Pool != v.Pool ||
+			growth.FromBytes != v.Bytes || !ValidBytes(growth.ToBytes) || growth.ToBytes <= v.Bytes) {
+			return invalid("volume %q disagrees with its pending expansion", id)
+		}
+		// The create receipt records the original provisioning size; an
+		// expanded volume legitimately outgrows it, so only its identity and
+		// action are checked here. The expansion receipt chain tracks growth.
+		created := s.DeviceReceipts[v.CreateKey]
+		if v.CreateKey != "create-"+v.ID || created.Key != v.CreateKey ||
+			created.Action != "Create" || created.Device != v.Device {
 			return invalid("volume %q has no matching create receipt", id)
 		}
 		switch v.Phase {
@@ -203,9 +214,75 @@ func (s *State) validateOperations() error {
 			s.Attachments[v.ID] != r.Attachment {
 			return invalid("bad reclaim intent for %q", name)
 		}
+		if _, expanding := s.Expansions[v.ID]; expanding {
+			return invalid("reclaim for %q conflicts with an expansion", name)
+		}
 		if r.Attachment.Empty() != (r.DetachKey == "") ||
 			(r.DetachKey != "" && r.DetachKey != "reclaim-"+r.Attachment.AttachKey) {
 			return invalid("bad reclaim detach for %q", name)
+		}
+	}
+	return nil
+}
+
+type expandReceiptRef struct {
+	key      string
+	sequence uint64
+	bytes    int64
+}
+
+func (s *State) validateExpansions() error {
+	receipts := make(map[string][]expandReceiptRef)
+	for key, r := range s.DeviceReceipts {
+		id, sequence, ok := ParseExpandKey(key)
+		if !ok {
+			continue
+		}
+		if r.Key != key || r.Device != id || r.Action != string(Expand) {
+			return invalid("bad expand receipt %q", key)
+		}
+		receipts[id] = append(receipts[id], expandReceiptRef{key: key, sequence: sequence, bytes: r.Bytes})
+	}
+	for id, list := range receipts {
+		slices.SortFunc(list, func(a, b expandReceiptRef) int { return cmp.Compare(a.sequence, b.sequence) })
+		v := s.Volumes[id]
+		for index, r := range list {
+			if r.sequence != uint64(index+1) {
+				return invalid("expand receipt sequence for %q has a gap", id)
+			}
+			if v.ID == "" {
+				return invalid("expand receipt %q has no matching volume", r.key)
+			}
+			if index > 0 && r.bytes <= list[index-1].bytes {
+				return invalid("expand receipt %q does not grow the volume", r.key)
+			}
+		}
+	}
+	for id, intent := range s.Expansions {
+		v := s.Volumes[id]
+		parsedID, sequence, ok := ParseExpandKey(intent.Key)
+		if !ok || parsedID != id || intent.Volume != id || v.ID == "" ||
+			v.Pool != intent.Pool || intent.FromBytes != v.Bytes ||
+			intent.ToBytes <= intent.FromBytes || !ValidBytes(intent.ToBytes) {
+			return invalid("bad expansion intent for %q", id)
+		}
+		if v.Phase != Allocated || s.Attachments[id] != (Attachment{}) || s.AttachIntents[id].Key != "" {
+			return invalid("expansion for %q is not offline", id)
+		}
+		if _, reclaiming := s.Reclaims[v.Claim]; reclaiming {
+			return invalid("expansion for %q conflicts with reclaim", id)
+		}
+		count := uint64(len(receipts[id]))
+		if sequence != count && sequence != count+1 {
+			return invalid("expansion key %q is out of sequence", intent.Key)
+		}
+		if sequence == count {
+			r := s.DeviceReceipts[intent.Key]
+			if r.Device != id || r.Action != string(Expand) || r.Bytes != intent.ToBytes {
+				return invalid("durable expansion %q disagrees with its intent", intent.Key)
+			}
+		} else if _, exists := s.DeviceReceipts[intent.Key]; exists {
+			return invalid("expansion %q has an unexpected published receipt", intent.Key)
 		}
 	}
 	return nil
@@ -230,6 +307,9 @@ func (s *State) validateAttachments() error {
 			a.Epoch > s.Epochs[id] {
 			return invalid("active attachment %q has invalid phase or epoch", id)
 		}
+		if _, expanding := s.Expansions[id]; expanding {
+			return invalid("active attachment %q blocks an expansion", id)
+		}
 		expected := DeviceReceipt{Key: a.AttachKey, Action: string(Connect), Device: v.Device, Node: a.Node, Epoch: a.Epoch}
 		if s.DeviceReceipts[a.AttachKey] != expected {
 			return invalid("active attachment %q lacks matching receipt", id)
@@ -239,6 +319,9 @@ func (s *State) validateAttachments() error {
 		v := s.Volumes[id]
 		if v.Phase != Allocated || a.Volume != id || s.Attachments[id] != a.Previous {
 			return invalid("invalid attach intent for %q", id)
+		}
+		if _, expanding := s.Expansions[id]; expanding {
+			return invalid("attach intent %q conflicts with an expansion", id)
 		}
 		switch a.Action {
 		case Connect:
@@ -277,6 +360,10 @@ func (s *State) validateReceipts() error {
 		case "Delete":
 			if r.Bytes != 0 || r.Node != "" || r.Epoch != 0 {
 				return invalid("bad delete receipt %q", key)
+			}
+		case string(Expand):
+			if !ValidBytes(r.Bytes) || r.Node != "" || r.Epoch != 0 {
+				return invalid("bad expand receipt %q", key)
 			}
 		case string(Connect), string(Disconnect):
 			if r.Bytes != 0 || s.Nodes[r.Node].Name == "" || r.Epoch == 0 {

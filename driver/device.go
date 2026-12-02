@@ -39,6 +39,13 @@ type DeleteRequest struct {
 	Device string
 }
 
+type ExpandRequest struct {
+	Key       string
+	Device    string
+	FromBytes int64
+	ToBytes   int64
+}
+
 // Device owns persistent files and attachment markers. A controller admits
 // only the currently committed session to Read and Write.
 type Device interface {
@@ -47,6 +54,7 @@ type Device interface {
 	Connect(ConnectRequest) (ledger.DeviceReceipt, error)
 	Disconnect(DisconnectRequest) (ledger.DeviceReceipt, error)
 	Delete(DeleteRequest) (ledger.DeviceReceipt, error)
+	Expand(ExpandRequest) (ledger.DeviceReceipt, error)
 	Read(id string, access Access, offset int64, out []byte) error
 	Write(id string, access Access, offset int64, data []byte) error
 }

@@ -19,11 +19,12 @@ type Finding struct {
 }
 
 type Observation struct {
-	Device        string    `json:"device"`
-	ExpectedBytes int64     `json:"expectedBytes"`
-	Present       bool      `json:"present"`
-	Physical      *FileInfo `json:"physical,omitempty"`
-	Stage         string    `json:"stage"`
+	Device         string    `json:"device"`
+	ExpectedBytes  int64     `json:"expectedBytes"`
+	AlternateBytes int64     `json:"alternateBytes,omitempty"`
+	Present        bool      `json:"present"`
+	Physical       *FileInfo `json:"physical,omitempty"`
+	Stage          string    `json:"stage"`
 }
 
 type AuditReport struct {
@@ -34,13 +35,14 @@ type AuditReport struct {
 }
 
 type expectation struct {
-	bytes     int64
-	first     Access
-	second    Access
-	alternate bool
-	missing   bool
-	present   bool
-	stage     string
+	bytes          int64
+	alternateBytes int64
+	first          Access
+	second         Access
+	alternate      bool
+	missing        bool
+	present        bool
+	stage          string
 }
 
 func Audit(directory string, state *ledger.State) (AuditReport, error) {
@@ -102,6 +104,11 @@ func expectedVolume(s *ledger.State, v ledger.Volume) expectation {
 			}
 		}
 	}
+	if growth, ok := s.Expansions[v.ID]; ok {
+		ex.alternate = true
+		ex.alternateBytes = growth.ToBytes
+		ex.stage = "Expand"
+	}
 	switch v.Phase {
 	case ledger.Reclaiming:
 		ex.alternate = true
@@ -115,7 +122,7 @@ func expectedVolume(s *ledger.State, v ledger.Volume) expectation {
 }
 
 func (r *AuditReport) inspect(d *Local, id string, ex expectation) {
-	row := Observation{Device: id, ExpectedBytes: ex.bytes, Stage: ex.stage}
+	row := Observation{Device: id, ExpectedBytes: ex.bytes, AlternateBytes: ex.alternateBytes, Stage: ex.stage}
 	defer func() {
 		r.Observations = append(r.Observations, row)
 	}()
@@ -140,7 +147,7 @@ func (r *AuditReport) inspect(d *Local, id string, ex expectation) {
 		return
 	}
 	row.Physical = &info
-	if info.Layout.Bytes != ex.bytes {
+	if info.Layout.Bytes != ex.bytes && (ex.alternateBytes == 0 || info.Layout.Bytes != ex.alternateBytes) {
 		r.add(id, "capacity_mismatch", fmt.Sprintf("device has %d bytes, expected %d", info.Layout.Bytes, ex.bytes))
 	}
 	if info.Access != ex.first && (!ex.alternate || info.Access != ex.second) {

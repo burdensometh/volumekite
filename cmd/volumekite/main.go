@@ -30,6 +30,8 @@ func run(args []string, out, diagnostic io.Writer) error {
 		return plan(args[1:], out, diagnostic)
 	case "connect":
 		return connect(args[1:], out, diagnostic)
+	case "expand":
+		return expandVolume(args[1:], out, diagnostic)
 	case "read", "write":
 		return transfer(args[0], args[1:], out, diagnostic)
 	case "verify-v1":
@@ -46,6 +48,6 @@ func run(args []string, out, diagnostic io.Writer) error {
 }
 
 func usage(out io.Writer) {
-	fmt.Fprintln(out, "Usage: volumekite serve | configure | plan | connect | read | write | verify-v1 | inspect")
+	fmt.Fprintln(out, "Usage: volumekite serve | configure | plan | connect | expand | read | write | verify-v1 | inspect")
 	fmt.Fprintln(out, "See volumekite <command> -h for command flags.")
 }

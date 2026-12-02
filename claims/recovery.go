@@ -58,6 +58,10 @@ func (c *Controller) recover() (Cycle, error) {
 		_, err := c.attach.Complete(id)
 		result.record("attachment", id, "", err)
 	}
+	for _, id := range slices.Sorted(maps.Keys(snapshot.Expansions)) {
+		_, err := c.expand.Complete(id)
+		result.record("expansion", id, "", err)
+	}
 	for _, name := range slices.Sorted(maps.Keys(snapshot.Reclaims)) {
 		_, err := c.provision.CompleteRelease(name)
 		result.record("reclaim", name, "", err)

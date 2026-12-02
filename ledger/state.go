@@ -22,6 +22,7 @@ func NewState() *State {
 		AttachIntents:     make(map[string]AttachIntent),
 		Epochs:            make(map[string]uint64),
 		Reclaims:          make(map[string]ReclaimIntent),
+		Expansions:        make(map[string]ExpandIntent),
 		DeviceReceipts:    make(map[string]DeviceReceipt),
 		Bindings:          make(map[string]BindingReceipt),
 		ReleaseReceipts:   make(map[string]ReclaimReceipt),
@@ -47,6 +48,7 @@ func (s *State) Clone() *State {
 	out.AttachIntents = maps.Clone(s.AttachIntents)
 	out.Epochs = maps.Clone(s.Epochs)
 	out.Reclaims = maps.Clone(s.Reclaims)
+	out.Expansions = maps.Clone(s.Expansions)
 	out.DeviceReceipts = maps.Clone(s.DeviceReceipts)
 	out.Bindings = maps.Clone(s.Bindings)
 	out.ReleaseReceipts = maps.Clone(s.ReleaseReceipts)
@@ -131,6 +133,11 @@ func (s *State) PoolUsage() (map[string]PoolUsage, error) {
 	}
 	for _, intent := range s.StaticIntents {
 		if err := charge(usage, intent.Spec.Pool, intent.Spec.Bytes, true); err != nil {
+			return nil, err
+		}
+	}
+	for _, intent := range s.Expansions {
+		if err := charge(usage, intent.Pool, intent.ToBytes-intent.FromBytes, true); err != nil {
 			return nil, err
 		}
 	}

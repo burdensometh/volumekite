@@ -54,6 +54,7 @@ func (a *API) routes() {
 	a.mux.HandleFunc("GET /v1/volumes/{name}", withName(a.controller.Volume))
 	a.mux.HandleFunc("POST /v1/volumes/{name}/attach", withInput(a.controller.Attach))
 	a.mux.HandleFunc("POST /v1/volumes/{name}/detach", withInput(a.controller.Detach))
+	a.mux.HandleFunc("POST /v1/volumes/{name}/expand", withInput(a.controller.Expand))
 	a.mux.HandleFunc("GET /v1/volumes/{name}/data", a.read)
 	a.mux.HandleFunc("PUT /v1/volumes/{name}/data", a.write)
 	a.mux.HandleFunc("GET /v1/device-receipts/{name}", withName(a.controller.DeviceReceipt))

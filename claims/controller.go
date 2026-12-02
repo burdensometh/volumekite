@@ -8,6 +8,7 @@ import (
 
 	"volumekite/attach"
 	"volumekite/driver"
+	"volumekite/expand"
 	"volumekite/ledger"
 	"volumekite/placement"
 	"volumekite/provision"
@@ -24,6 +25,7 @@ type Controller struct {
 	local     *driver.Local
 	provision *provision.Manager
 	attach    *attach.Manager
+	expand    *expand.Manager
 	planner   placement.Planner
 }
 
@@ -42,6 +44,7 @@ func Open(path string, options Options) (*Controller, error) {
 		local:     local,
 		provision: provision.New(store, local),
 		attach:    attach.New(store, local),
+		expand:    expand.New(store, local),
 	}, nil
 }
 
@@ -64,6 +67,12 @@ func (c *Controller) Detach(volume string, session attach.Credential) (ledger.De
 	c.gate.Lock()
 	defer c.gate.Unlock()
 	return c.attach.Disconnect(volume, session)
+}
+
+func (c *Controller) Expand(volume string, spec expand.Spec) (ledger.Volume, error) {
+	c.gate.Lock()
+	defer c.gate.Unlock()
+	return c.expand.Expand(volume, spec)
 }
 
 func (c *Controller) Read(volume string, session attach.Credential, offset int64, length int) ([]byte, error) {

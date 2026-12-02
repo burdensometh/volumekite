@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -151,6 +152,12 @@ const (
 	Disconnect AttachAction = "Detach"
 )
 
+type DeviceAction string
+
+const (
+	Expand DeviceAction = "Expand"
+)
+
 type AttachIntent struct {
 	Action   AttachAction `json:"action"`
 	Key      string       `json:"key"`
@@ -166,6 +173,14 @@ type ReclaimIntent struct {
 	DetachKey  string        `json:"detachKey,omitempty"`
 	Attachment Attachment    `json:"attachment"`
 	DeleteKey  string        `json:"deleteKey,omitempty"`
+}
+
+type ExpandIntent struct {
+	Key       string `json:"key"`
+	Volume    string `json:"volume"`
+	Pool      string `json:"pool"`
+	FromBytes int64  `json:"fromBytes"`
+	ToBytes   int64  `json:"toBytes"`
 }
 
 type DeviceReceipt struct {
@@ -220,6 +235,7 @@ type State struct {
 	AttachIntents     map[string]AttachIntent     `json:"attachIntents"`
 	Epochs            map[string]uint64           `json:"epochs"`
 	Reclaims          map[string]ReclaimIntent    `json:"reclaims"`
+	Expansions        map[string]ExpandIntent     `json:"expansions"`
 	DeviceReceipts    map[string]DeviceReceipt    `json:"deviceReceipts"`
 	Bindings          map[string]BindingReceipt   `json:"bindings"`
 	ReleaseReceipts   map[string]ReclaimReceipt   `json:"releaseReceipts"`
@@ -296,4 +312,28 @@ func (v Volume) OccupiesPool() bool {
 
 func (a Attachment) Empty() bool {
 	return a == (Attachment{})
+}
+
+func ExpandKey(id string, sequence uint64) string {
+	return "expand-" + id + "-" + strconv.FormatUint(sequence, 10)
+}
+
+func ParseExpandKey(key string) (id string, sequence uint64, ok bool) {
+	if !strings.HasPrefix(key, "expand-") {
+		return "", 0, false
+	}
+	rest := key[len("expand-"):]
+	dash := strings.LastIndex(rest, "-")
+	if dash <= 0 || dash == len(rest)-1 {
+		return "", 0, false
+	}
+	id, raw := rest[:dash], rest[dash+1:]
+	if !ValidDeviceID(id) {
+		return "", 0, false
+	}
+	n, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil || n == 0 {
+		return "", 0, false
+	}
+	return id, n, true
 }

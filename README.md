@@ -54,6 +54,15 @@ go test -run '^$' -bench 'Benchmark(StaticPlacement|CapacityView|AttachedRead)$'
 - `Delete` removes device files and returns pool capacity. The controller keeps binding and operation receipts for lookup. `Retain` leaves the device, its bytes and its capacity charge in place. Released attachments are fenced for both policies.
 - The controller serializes lifecycle mutations and waits for admitted I/O to drain before mutation. A workspace has one controller owner. Startup resumes committed pending intents. The recovery route also permits operator-driven retries. Recovery can report an individual device failure while continuing other pending operations.
 
+## Offline expansion
+
+A bound volume can be grown only while detached: an attached volume, an in-flight attachment transition, or a reclaiming volume all reject the request. `POST /v1/volumes/{name}/expand` takes the new total size, which must be larger than the current size and fit in the pool's free capacity.
+
+Expansion is a two-phase durable operation. The controller first commits an `ExpandIntent` that reserves the byte delta against the pool (the volume's existing charge stays in use, so only the difference is added). It then grows the sparse device file with `truncate` and atomically rewrites the device layout, and finally publishes an `Expand` device receipt, the new volume size, and an updated binding receipt. Original bytes are retained and the extended range reads back as zero.
+
+While the intent is pending, new attachments and reclaim requests are refused, and a second expansion with a different target is rejected; repeating the same request resumes the same operation. On restart the recovery loop replays the pending intent. If the device file already reached the target length before the ledger published, the replay recognizes that state, rewrites only the layout, and completes the same expansion with the same key. `inspect` accepts this intermediate state: an expanding device may match either the ledger's current size or the pending target size.
+
+
 ## HTTP routes
 
 Writes accepting objects use `application/json`. A path name can also be included in the body if it agrees with the path. A successful binary write returns 204. Request failures have a structured code and message. All paths below are under `/v1`.
@@ -71,6 +80,7 @@ Writes accepting objects use `application/json`. A path name can also be include
 | `GET /claims/{name}/binding`, `GET /claims/{name}/reclaim` | Get published binding or release receipts |
 | `GET /volumes`, `GET /volumes/{name}` | Inspect phase, pending and active epoch without attachment credentials |
 | `POST /volumes/{name}/attach`, `POST /volumes/{name}/detach` | Attach with node and optional previous credential, or detach with node, epoch and token |
+| `POST /volumes/{name}/expand` | Offline-grow a detached volume to a new total byte size |
 | `GET /volumes/{name}/data?offset=0&length=12` | Read a byte range |
 | `PUT /volumes/{name}/data?offset=0` | Write octet-stream bytes |
 | `GET /device-receipts/{key}` | Inspect a physical operation receipt |
@@ -90,4 +100,4 @@ The controller writes `state.v1.json` atomically. Device directories under `devi
 
 The first command decodes the native v1 file. The second compares the stopped ledger and device tree and distinguishes legal intermediate states from mismatches. It takes a shared lock and fails if a controller owns the workspace.
 
-The server accepts a repeatable fixture control `-fault point:occurrence:error|exit`. For example, `-fault driver.after.create:1:exit` exits with code 86 after the first real device creation. Checkpoints include `driver.before.create`, `driver.after.attach`, `driver.after.delete`, and `ledger.before.attach.publish`. An error action returns a recoverable error and leaves any already durable facts intact. Configure these switches only for isolated fixture workspaces.
+The server accepts a repeatable fixture control `-fault point:occurrence:error|exit`. For example, `-fault driver.after.create:1:exit` exits with code 86 after the first real device creation. Checkpoints include `driver.before.create`, `driver.after.attach`, `driver.before.expand`, `driver.after.expand`, `driver.after.delete`, and `ledger.before.attach.publish`. An error action returns a recoverable error and leaves any already durable facts intact. Configure these switches only for isolated fixture workspaces.
