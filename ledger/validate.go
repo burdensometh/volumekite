@@ -16,7 +16,7 @@ func (s *State) Validate() error {
 	}
 	if s.Nodes == nil || s.Pools == nil || s.Classes == nil || s.Claims == nil ||
 		s.Volumes == nil || s.Reservations == nil || s.StaticIntents == nil ||
-		s.Attachments == nil || s.AttachIntents == nil || s.Epochs == nil ||
+		s.Attachments == nil || s.SharedAttachments == nil || s.AttachIntents == nil || s.Epochs == nil ||
 		s.Reclaims == nil || s.DeviceReceipts == nil || s.Bindings == nil ||
 		s.ReleaseReceipts == nil || s.AttachmentChanges == nil || s.Events == nil {
 		return invalid("v1 collections are required")
@@ -121,7 +121,8 @@ func (s *State) validateVolumes() error {
 		class := s.Classes[v.Class]
 		if !ok || class.Name == "" || !ClassAllows(class, v.Zone) ||
 			id != v.ID || id != v.Device || !ValidDeviceID(id) ||
-			v.Zone != pool.Zone || !ValidBytes(v.Bytes) || !ValidPolicy(v.Reclaim) {
+			v.Zone != pool.Zone || !ValidBytes(v.Bytes) || !ValidPolicy(v.Reclaim) ||
+			v.SharedRead != class.SharedRead {
 			return invalid("invalid volume %q", id)
 		}
 		switch v.Source {
@@ -203,6 +204,28 @@ func (s *State) validateOperations() error {
 			s.Attachments[v.ID] != r.Attachment {
 			return invalid("bad reclaim intent for %q", name)
 		}
+		if v.SharedRead {
+			if !r.Shared || r.SharedEpoch != s.Epochs[v.ID] ||
+				len(r.SharedReaders) != s.countReaders(v.ID) {
+				return invalid("bad shared reclaim intent for %q", name)
+			}
+			if r.Attachment.Empty() != (r.DetachKey == "") ||
+				(r.DetachKey != "" && r.DetachKey != "reclaim-"+r.Attachment.AttachKey) {
+				return invalid("bad shared reclaim detach for %q", name)
+			}
+			seen := make(map[string]bool, len(r.SharedReaders))
+			for _, a := range r.SharedReaders {
+				if err := s.checkAttachment(v, a); err != nil || !a.ReadOnly ||
+					s.SharedAttachments[a.AttachKey] != a || seen[a.AttachKey] {
+					return invalid("bad shared reader for reclaim %q", name)
+				}
+				seen[a.AttachKey] = true
+			}
+			continue
+		}
+		if r.Shared || r.SharedEpoch != 0 || len(r.SharedReaders) != 0 {
+			return invalid("bad shared fields on exclusive reclaim %q", name)
+		}
 		if r.Attachment.Empty() != (r.DetachKey == "") ||
 			(r.DetachKey != "" && r.DetachKey != "reclaim-"+r.Attachment.AttachKey) {
 			return invalid("bad reclaim detach for %q", name)
@@ -217,6 +240,9 @@ func (s *State) checkAttachment(v Volume, a Attachment) error {
 		a.Epoch == 0 || a.Token == "" || a.AttachKey != "attach-"+v.ID+"-"+strconv.FormatUint(a.Epoch, 10) {
 		return invalid("bad attachment identity for volume %q", v.ID)
 	}
+	if a.ReadOnly && !v.SharedRead {
+		return invalid("attachment %q is read-only on a volume without shared reads", v.ID)
+	}
 	return nil
 }
 
@@ -230,27 +256,78 @@ func (s *State) validateAttachments() error {
 			a.Epoch > s.Epochs[id] {
 			return invalid("active attachment %q has invalid phase or epoch", id)
 		}
+		if a.ReadOnly {
+			return invalid("exclusive attachment %q is read-only", id)
+		}
 		expected := DeviceReceipt{Key: a.AttachKey, Action: string(Connect), Device: v.Device, Node: a.Node, Epoch: a.Epoch}
 		if s.DeviceReceipts[a.AttachKey] != expected {
 			return invalid("active attachment %q lacks matching receipt", id)
 		}
 	}
+	for key, a := range s.SharedAttachments {
+		v := s.Volumes[a.Volume]
+		if err := s.checkAttachment(v, a); err != nil {
+			return err
+		}
+		if v.ID == "" || !v.SharedRead || (v.Phase != Allocated && v.Phase != Reclaiming) || !a.ReadOnly ||
+			a.Epoch == 0 || a.Epoch > s.Epochs[v.ID] {
+			return invalid("shared attachment %q has invalid volume, phase or epoch", key)
+		}
+		if _, exclusive := s.Attachments[v.ID]; exclusive {
+			return invalid("shared-read volume %q has both readers and an exclusive attachment", v.ID)
+		}
+		expected := DeviceReceipt{Key: a.AttachKey, Action: string(AttachShared), Device: v.Device, Node: a.Node, Epoch: a.Epoch}
+		if s.DeviceReceipts[a.AttachKey] != expected {
+			return invalid("shared attachment %q lacks matching receipt", key)
+		}
+	}
+	for id, a := range s.Attachments {
+		if _, shared := s.SharedAttachments[a.AttachKey]; shared {
+			return invalid("attachment %q is both exclusive and shared", id)
+		}
+	}
 	for id, a := range s.AttachIntents {
 		v := s.Volumes[id]
-		if v.Phase != Allocated || a.Volume != id || s.Attachments[id] != a.Previous {
+		if v.Phase != Allocated || a.Volume != id {
 			return invalid("invalid attach intent for %q", id)
 		}
 		switch a.Action {
 		case Connect:
+			if s.Attachments[id] != a.Previous {
+				return invalid("invalid pending connect for %q", id)
+			}
 			if err := s.checkAttachment(v, a.Target); err != nil {
 				return err
 			}
-			if a.Key != a.Target.AttachKey || a.Target.Epoch != s.Epochs[id] || a.Target.Epoch <= a.Previous.Epoch {
+			if a.Target.ReadOnly || a.Key != a.Target.AttachKey || a.Target.Epoch != s.Epochs[id] || a.Target.Epoch <= a.Previous.Epoch {
 				return invalid("invalid pending connect for %q", id)
 			}
 		case Disconnect:
-			if a.Previous.Empty() || a.Target != a.Previous || a.Key != "detach-"+a.Previous.AttachKey {
+			if a.Previous.Empty() || a.Target != a.Previous || a.Key != "detach-"+a.Previous.AttachKey ||
+				s.Attachments[id] != a.Previous {
 				return invalid("invalid pending disconnect for %q", id)
+			}
+		case AttachShared:
+			if _, exclusive := s.Attachments[id]; exclusive {
+				return invalid("invalid pending shared attach for %q", id)
+			}
+			if !s.hasShared(a.Previous) {
+				return invalid("invalid pending shared attach for %q", id)
+			}
+			if err := s.checkAttachment(v, a.Target); err != nil {
+				return err
+			}
+			if !a.Target.ReadOnly || a.Key != a.Target.AttachKey || a.Target.Epoch != s.Epochs[id] ||
+				a.Target.Epoch <= a.Previous.Epoch || a.Target.Epoch <= s.maxSharedEpoch(id) {
+				return invalid("invalid pending shared attach for %q", id)
+			}
+			if _, duplicate := s.SharedAttachments[a.Target.AttachKey]; duplicate {
+				return invalid("duplicate shared attachment for %q", id)
+			}
+		case DetachShared:
+			if s.SharedAttachments[a.Previous.AttachKey] != a.Previous ||
+				a.Target != a.Previous || !a.Previous.ReadOnly || a.Key != "detach-"+a.Previous.AttachKey {
+				return invalid("invalid pending shared detach for %q", id)
 			}
 		default:
 			return invalid("unknown attach operation for %q", id)
@@ -262,6 +339,30 @@ func (s *State) validateAttachments() error {
 		}
 	}
 	return nil
+}
+
+func (s *State) hasShared(a Attachment) bool {
+	return a.AttachKey == "" || s.SharedAttachments[a.AttachKey] == a
+}
+
+func (s *State) countReaders(id string) int {
+	count := 0
+	for _, a := range s.SharedAttachments {
+		if a.Volume == id {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *State) maxSharedEpoch(id string) uint64 {
+	var max uint64
+	for _, a := range s.SharedAttachments {
+		if a.Volume == id && a.Epoch > max {
+			max = a.Epoch
+		}
+	}
+	return max
 }
 
 func (s *State) validateReceipts() error {
@@ -278,7 +379,7 @@ func (s *State) validateReceipts() error {
 			if r.Bytes != 0 || r.Node != "" || r.Epoch != 0 {
 				return invalid("bad delete receipt %q", key)
 			}
-		case string(Connect), string(Disconnect):
+		case string(Connect), string(Disconnect), string(AttachShared), string(DetachShared):
 			if r.Bytes != 0 || s.Nodes[r.Node].Name == "" || r.Epoch == 0 {
 				return invalid("bad attachment receipt %q", key)
 			}

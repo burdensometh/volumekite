@@ -48,7 +48,7 @@ func bootstrap(t testing.TB, c *Controller) {
 }
 
 func session(a ledger.Attachment) attach.Credential {
-	return attach.Credential{Node: a.Node, Epoch: a.Epoch, Token: a.Token}
+	return attach.Credential{Node: a.Node, Epoch: a.Epoch, Token: a.Token, ReadOnly: a.ReadOnly}
 }
 
 func claim(t testing.TB, c *Controller, name, class string, size int64) {
@@ -272,4 +272,203 @@ func BenchmarkAttachedRead(b *testing.B) {
 		}
 	}
 	b.ReportMetric(float64(c.local.Stats().Descriptions-before)/float64(b.N), "describes/op")
+}
+
+func sharedBootstrap(t testing.TB, c *Controller) {
+	t.Helper()
+	bootstrap(t, c)
+	must(c.PutClass(ledger.StorageClass{
+		Name: "shared", Mode: ledger.Immediate, Reclaim: ledger.Retain,
+		Provision: true, Zones: []string{"east"}, SharedRead: true,
+	}))(t)
+}
+
+func TestSharedReadAttachments(t *testing.T) {
+	path := t.TempDir()
+	c := ready(t, path, nil)
+	sharedBootstrap(t, c)
+	claim(t, c, "ro", "shared", 4096)
+	volume := must(c.Reconcile("ro"))(t).Claim.Volume
+
+	// A single writer seeds content; readers can only attach once it left.
+	data := []byte("shared bytes")
+	writer := session(must(c.Attach(volume, attach.ConnectSpec{Node: "a"}))(t))
+	if err := c.Write(volume, writer, 0, data); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Detach(volume, writer); err != nil {
+		t.Fatal(err)
+	}
+
+	first := must(c.Attach(volume, attach.ConnectSpec{Node: "a", ReadOnly: true}))(t)
+	second := must(c.Attach(volume, attach.ConnectSpec{Node: "b", ReadOnly: true}))(t)
+	if !first.ReadOnly || !second.ReadOnly || first.Epoch == second.Epoch {
+		t.Fatalf("readers %+v %+v", first, second)
+	}
+	// Readers observe the existing bytes concurrently and cannot write.
+	if got := must(c.Read(volume, session(first), 0, len(data)))(t); string(got) != string(data) {
+		t.Fatal(got)
+	}
+	if got := must(c.Read(volume, session(second), 0, len(data)))(t); string(got) != string(data) {
+		t.Fatal(got)
+	}
+	if err := c.Write(volume, session(second), 0, data); !errors.Is(err, ledger.ErrFenced) {
+		t.Fatalf("read-only write: %v", err)
+	}
+	// An exclusive writer is mutually exclusive with readers.
+	if _, err := c.Attach(volume, attach.ConnectSpec{Node: "a"}); !errors.Is(err, ledger.ErrConflict) {
+		t.Fatalf("exclusive attach with readers: %v", err)
+	}
+
+	if _, err := c.Detach(volume, session(first)); err != nil {
+		t.Fatal(err)
+	}
+	if got := must(c.Read(volume, session(second), 0, len(data)))(t); string(got) != string(data) {
+		t.Fatal("released reader broke the survivor", got)
+	}
+	if _, err := c.Read(volume, session(first), 0, 1); !errors.Is(err, ledger.ErrFenced) {
+		t.Fatalf("released reader still reads: %v", err)
+	}
+
+	// Both committed readers survive a restart.
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := ready(t, path, nil)
+	if got := must(reopened.Read(volume, session(second), 0, 3))(t); len(got) != 3 {
+		t.Fatal(got)
+	}
+	status := must(reopened.Volume(volume))(t)
+	if len(status.Readers) != 1 || status.Readers[0].Node != "b" {
+		t.Fatalf("readers after restart %+v", status.Readers)
+	}
+	if _, err := reopened.Detach(volume, session(second)); err != nil {
+		t.Fatal(err)
+	}
+	// With no readers, an exclusive writer can attach and write.
+	lateWriter := must(reopened.Attach(volume, attach.ConnectSpec{Node: "a"}))(t)
+	if err := reopened.Write(volume, session(lateWriter), 0, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.Write(volume, session(second), 0, []byte("x")); !errors.Is(err, ledger.ErrFenced) {
+		t.Fatalf("detached reader still writes: %v", err)
+	}
+}
+
+func TestExclusiveVolumesRemainExclusive(t *testing.T) {
+	c := ready(t, t.TempDir(), nil)
+	bootstrap(t, c)
+	claim(t, c, "hot", "keep", 4096)
+	volume := must(c.Reconcile("hot"))(t).Claim.Volume
+	if _, err := c.Attach(volume, attach.ConnectSpec{Node: "a", ReadOnly: true}); !errors.Is(err, ledger.ErrConflict) {
+		t.Fatalf("read-only attach on exclusive volume: %v", err)
+	}
+	first := session(must(c.Attach(volume, attach.ConnectSpec{Node: "a"}))(t))
+	if _, err := c.Attach(volume, attach.ConnectSpec{Node: "b"}); !errors.Is(err, ledger.ErrFenced) {
+		t.Fatalf("second writer without previous: %v", err)
+	}
+	if _, err := c.Attach(volume, attach.ConnectSpec{Node: "b", ReadOnly: true}); !errors.Is(err, ledger.ErrConflict) {
+		t.Fatalf("exclusive volume accepted reader: %v", err)
+	}
+	if err := c.Write(volume, first, 0, []byte("z")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSharedReadersSurviveDetachAndReclaimReleasesThem(t *testing.T) {
+	path := t.TempDir()
+	c := ready(t, path, nil)
+	sharedBootstrap(t, c)
+	claim(t, c, "ro", "shared", 4096)
+	volume := must(c.Reconcile("ro"))(t).Claim.Volume
+	r1 := must(c.Attach(volume, attach.ConnectSpec{Node: "a", ReadOnly: true}))(t)
+	r2 := must(c.Attach(volume, attach.ConnectSpec{Node: "b", ReadOnly: true}))(t)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := ready(t, path, nil)
+	status := must(reopened.Volume(volume))(t)
+	if len(status.Readers) != 2 {
+		t.Fatalf("readers after restart: %+v", status.Readers)
+	}
+	for _, reader := range []ledger.Attachment{r1, r2} {
+		if got := must(reopened.Read(volume, session(reader), 0, 4))(t); len(got) != 4 {
+			t.Fatal(got)
+		}
+	}
+	receipt := must(reopened.Release("ro"))(t)
+	if !receipt.Detached || receipt.Deleted || receipt.Policy != ledger.Retain {
+		t.Fatal(receipt)
+	}
+	for _, reader := range []ledger.Attachment{r1, r2} {
+		if _, err := reopened.Read(volume, session(reader), 0, 1); !errors.Is(err, ledger.ErrFenced) {
+			t.Fatalf("reader survived reclaim: %v", err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(path, "devices", volume)); err != nil {
+		t.Fatal("retained device was removed", err)
+	}
+}
+
+func TestSharedAttachCheckpointRecovers(t *testing.T) {
+	root := t.TempDir()
+	var point string
+	broken := errors.New("stop")
+	c := ready(t, root, func(at string) error {
+		if point == at {
+			return broken
+		}
+		return nil
+	})
+	sharedBootstrap(t, c)
+	claim(t, c, "ro", "shared", 4096)
+	volume := must(c.Reconcile("ro"))(t).Claim.Volume
+	if _, err := c.Attach(volume, attach.ConnectSpec{Node: "a", ReadOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	point = "ledger.before.attach.publish"
+	if _, err := c.Attach(volume, attach.ConnectSpec{Node: "b", ReadOnly: true}); !errors.Is(err, broken) {
+		t.Fatal(err)
+	}
+	raw := must(ledger.ReadV1(filepath.Join(root, ledger.Filename)))(t)
+	if len(raw.SharedAttachments) != 1 || len(raw.AttachIntents) != 1 || len(raw.Attachments) != 0 {
+		t.Fatal(raw.SharedAttachments, raw.AttachIntents, raw.Attachments)
+	}
+	point = ""
+	if report := must(c.Recover())(t); report.Failures != 0 {
+		t.Fatal(report)
+	}
+	status := must(c.Volume(volume))(t)
+	if len(status.Readers) != 2 {
+		t.Fatalf("readers after recovery: %+v", status.Readers)
+	}
+}
+
+func TestSharedAuditCleanAtEachStage(t *testing.T) {
+	path := t.TempDir()
+	c := ready(t, path, nil)
+	sharedBootstrap(t, c)
+	claim(t, c, "ro", "shared", 4096)
+	volume := must(c.Reconcile("ro"))(t).Claim.Volume
+	audit := func() {
+		t.Helper()
+		state := must(ledger.ReadV1(filepath.Join(path, ledger.Filename)))(t)
+		report := must(driver.Audit(path, state))(t)
+		if len(report.Findings) != 0 {
+			t.Fatal(report.Findings)
+		}
+	}
+	if _, err := c.Attach(volume, attach.ConnectSpec{Node: "a", ReadOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	audit()
+	if _, err := c.Attach(volume, attach.ConnectSpec{Node: "b", ReadOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	audit()
+	// Reclaiming a shared volume with readers is auditable at its intent.
+	if err := c.provision.BeginRelease("ro"); err != nil {
+		t.Fatal(err)
+	}
+	audit()
 }

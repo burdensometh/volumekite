@@ -150,11 +150,11 @@ func (d *Local) inspect(id string) (FileInfo, error) {
 	if err != nil {
 		return FileInfo{}, err
 	}
-	marker, err := accessMarker(path)
+	marker, err := readMarker(path)
 	if err != nil {
 		return FileInfo{}, err
 	}
-	return FileInfo{Layout: layout, Access: marker}, nil
+	return FileInfo{Layout: layout, Access: marker.access(), Readers: marker.readerAccesses()}, nil
 }
 
 func readJSON(path string, dest any) error {

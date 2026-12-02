@@ -76,10 +76,19 @@ func (s *State) validateAttachmentChanges() error {
 			if key != connectKey || change.Previous.Epoch >= change.Epoch {
 				return invalid("attachment change %q has invalid connect order", key)
 			}
+		case AttachShared:
+			if key != connectKey || change.Previous.Epoch >= change.Epoch {
+				return invalid("attachment change %q has invalid shared connect order", key)
+			}
 		case Disconnect:
 			if key != "detach-"+connectKey ||
 				change.Previous.Epoch != change.Epoch || change.Previous.Node != change.Node {
 				return invalid("attachment change %q has invalid detach order", key)
+			}
+		case DetachShared:
+			if key != "detach-"+connectKey ||
+				change.Previous.Epoch != change.Epoch || change.Previous.Node != change.Node {
+				return invalid("attachment change %q has invalid shared detach order", key)
 			}
 		default:
 			return invalid("unknown attachment change %q", key)
@@ -88,11 +97,45 @@ func (s *State) validateAttachmentChanges() error {
 			return err
 		}
 	}
+	for key, a := range s.SharedAttachments {
+		if existing := s.AttachmentChanges[key]; existing.Volume != a.Volume || existing.Action != AttachShared ||
+			existing.Epoch != a.Epoch || existing.Node != a.Node {
+			return invalid("shared attachment %q has no matching change", key)
+		}
+	}
 	for id, a := range s.Attachments {
 		if existing := s.AttachmentChanges[a.AttachKey]; existing.Volume != id || existing.Action != Connect ||
 			existing.Epoch != a.Epoch || existing.Node != a.Node {
 			return invalid("active attachment %q has no matching change", id)
 		}
+	}
+	return nil
+}
+
+func (s *State) PublishAttachmentResult(intent AttachIntent) error {
+	switch intent.Action {
+	case Connect:
+		if _, ok := s.SharedAttachments[intent.Target.AttachKey]; ok {
+			return fmt.Errorf("%w: shared reader collided with exclusive attach", ErrConflict)
+		}
+		// The exclusive attach evicts any readers on a shared-read volume.
+		for key, a := range s.SharedAttachments {
+			if a.Volume == intent.Volume {
+				delete(s.SharedAttachments, key)
+			}
+		}
+		s.Attachments[intent.Volume] = intent.Target
+	case AttachShared:
+		if _, ok := s.Attachments[intent.Volume]; ok {
+			return fmt.Errorf("%w: shared attach on exclusive volume", ErrConflict)
+		}
+		s.SharedAttachments[intent.Target.AttachKey] = intent.Target
+	case Disconnect:
+		delete(s.Attachments, intent.Volume)
+	case DetachShared:
+		delete(s.SharedAttachments, intent.Previous.AttachKey)
+	default:
+		return fmt.Errorf("%w: unrecognized attach intent", ErrInvalid)
 	}
 	return nil
 }
@@ -108,7 +151,8 @@ func (s *State) validatePriorChange(change AttachmentChange) error {
 	}
 	raw, err := hex.DecodeString(p.TokenDigest)
 	old := s.AttachmentChanges[attachmentKey(change.Volume, p.Epoch)]
-	if err != nil || len(raw) != sha256.Size || p.Epoch == 0 || old.Action != Connect ||
+	if err != nil || len(raw) != sha256.Size || p.Epoch == 0 ||
+		(old.Action != Connect && old.Action != AttachShared) ||
 		old.Node != p.Node || old.Revision >= change.Revision {
 		return invalid("attachment change %q has invalid prior identity", change.Key)
 	}

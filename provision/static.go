@@ -99,6 +99,7 @@ func (m *Manager) CompleteStatic(id string) (ledger.Volume, error) {
 		if err := s.PutDeviceReceipt(receipt); err != nil {
 			return err
 		}
+		v.SharedRead = s.Classes[intent.Spec.Class].SharedRead
 		s.Volumes[id] = v
 		delete(s.StaticIntents, id)
 		return nil

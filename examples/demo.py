@@ -66,11 +66,45 @@ def run(binary, state):
         assert read == write and output.read_bytes() == payload.read_bytes()
         assert request("POST", "/claims/first/release")["deleted"]
         assert request("POST", "/claims/archive/release")["policy"] == "Retain"
+
+        # Shared-read class: independent readers coexist and cannot write.
+        request("PUT", "/claims/shared", {"class": "readers", "bytes": 1024})
+        request("POST", "/claims/shared/reconcile")
+        shared_id = request("GET", "/claims/shared/binding")["volume"]
+        seed = state / "seed"
+        seed.write_bytes(b"shared content")
+        seed_session = state / "seed-session.json"
+        client("connect", "-volume", shared_id, "-node", "worker-a", "-session", seed_session)
+        client("write", "-session", seed_session, "-file", seed)
+        seed_credential = json.loads(seed_session.read_text())
+        request("POST", f"/volumes/{shared_id}/detach", {
+            "node": seed_credential["node"],
+            "epoch": seed_credential["epoch"],
+            "token": seed_credential["token"],
+        })
+        reader_sessions = [state / "reader-a.json", state / "reader-b.json"]
+        readers = [
+            client("connect", "-volume", shared_id, "-node", node, "-read-only", "-session", path)
+            for node, path in (("worker-a", reader_sessions[0]), ("worker-b", reader_sessions[1]))
+        ]
+        reads = [
+            client("read", "-session", path, "-length", 14, "-file", state / f"copy{index}")
+            for index, path in enumerate(reader_sessions)
+        ]
+        assert all(read["bytes"] == 14 for read in reads)
+        assert all((state / f"copy{index}").read_bytes() == seed.read_bytes() for index in range(2))
+        try:
+            client("write", "-session", reader_sessions[0], "-file", seed)
+            raise AssertionError("read-only attachment accepted a write")
+        except subprocess.CalledProcessError:
+            pass
+
         capacity = request("GET", "/topology")["capacity"]
-        assert [pool["used"] for pool in capacity] == [4096, 4096]
+        assert [pool["used"] for pool in capacity] == [8192, 4096]
         print(json.dumps({
             "waiting": initial["reason"],
             "sources": [bindings["first"]["source"], bindings["second"]["source"]],
+            "sharedReaders": [reader["node"] for reader in readers],
             "handoffEpoch": end["epoch"],
             "verifiedBytes": read["bytes"],
             "sha256": read["sha256"],

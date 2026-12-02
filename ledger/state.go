@@ -19,6 +19,7 @@ func NewState() *State {
 		Reservations:      make(map[string]Reservation),
 		StaticIntents:     make(map[string]StaticIntent),
 		Attachments:       make(map[string]Attachment),
+		SharedAttachments: make(map[string]Attachment),
 		AttachIntents:     make(map[string]AttachIntent),
 		Epochs:            make(map[string]uint64),
 		Reclaims:          make(map[string]ReclaimIntent),
@@ -44,6 +45,7 @@ func (s *State) Clone() *State {
 	out.Reservations = maps.Clone(s.Reservations)
 	out.StaticIntents = maps.Clone(s.StaticIntents)
 	out.Attachments = maps.Clone(s.Attachments)
+	out.SharedAttachments = maps.Clone(s.SharedAttachments)
 	out.AttachIntents = maps.Clone(s.AttachIntents)
 	out.Epochs = maps.Clone(s.Epochs)
 	out.Reclaims = maps.Clone(s.Reclaims)

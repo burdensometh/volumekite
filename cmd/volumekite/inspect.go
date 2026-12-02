@@ -18,6 +18,7 @@ type verification struct {
 	Claims             map[ledger.ClaimPhase]int  `json:"claims"`
 	Volumes            map[ledger.VolumePhase]int `json:"volumes"`
 	LiveAttachments    int                        `json:"liveAttachments"`
+	SharedAttachments  int                        `json:"sharedAttachments"`
 	PendingAttachments int                        `json:"pendingAttachments"`
 	Reservations       int                        `json:"reservations"`
 	Registrations      int                        `json:"registrations"`
@@ -58,6 +59,7 @@ func summarize(state *ledger.State) (verification, error) {
 		Claims:             make(map[ledger.ClaimPhase]int),
 		Volumes:            make(map[ledger.VolumePhase]int),
 		LiveAttachments:    len(state.Attachments),
+		SharedAttachments:  len(state.SharedAttachments),
 		PendingAttachments: len(state.AttachIntents),
 		Reservations:       len(state.Reservations),
 		Registrations:      len(state.StaticIntents),

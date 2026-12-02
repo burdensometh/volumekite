@@ -13,8 +13,9 @@ type CreateRequest struct {
 }
 
 type Access struct {
-	Node  string `json:"node"`
-	Epoch uint64 `json:"epoch"`
+	Node     string `json:"node"`
+	Epoch    uint64 `json:"epoch"`
+	ReadOnly bool   `json:"readOnly,omitempty"`
 }
 
 func (a Access) Empty() bool {
@@ -26,12 +27,14 @@ type ConnectRequest struct {
 	Device   string
 	Target   Access
 	Previous Access
+	ReadOnly bool
 }
 
 type DisconnectRequest struct {
 	Key      string
 	Device   string
 	Previous Access
+	ReadOnly bool
 }
 
 type DeleteRequest struct {
@@ -60,6 +63,7 @@ type Stats struct {
 }
 
 type FileInfo struct {
-	Layout Layout `json:"layout"`
-	Access Access `json:"access"`
+	Layout  Layout   `json:"layout"`
+	Access  Access   `json:"access"`
+	Readers []Access `json:"readers,omitempty"`
 }

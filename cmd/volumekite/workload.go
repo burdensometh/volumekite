@@ -25,10 +25,11 @@ type sessionFile struct {
 	Epoch     uint64 `json:"epoch"`
 	Token     string `json:"token"`
 	AttachKey string `json:"attachKey"`
+	ReadOnly  bool   `json:"readOnly,omitempty"`
 }
 
 func (f sessionFile) credential() attach.Credential {
-	return attach.Credential{Node: f.Node, Epoch: f.Epoch, Token: f.Token}
+	return attach.Credential{Node: f.Node, Epoch: f.Epoch, Token: f.Token, ReadOnly: f.ReadOnly}
 }
 
 func loadSession(path string) (sessionFile, error) {
@@ -54,6 +55,7 @@ func connect(args []string, out, diagnostics io.Writer) error {
 	volume := f.String("volume", "", "bound volume ID")
 	node := f.String("node", "", "target node name")
 	previousFile := f.String("previous", "", "previous session used for a handoff")
+	readOnly := f.Bool("read-only", false, "request an independent read-only attachment on a shared-read volume")
 	sessionPath := f.String("session", "", "new session output path")
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -64,7 +66,7 @@ func connect(args []string, out, diagnostics io.Writer) error {
 	if f.NArg() != 0 || *sessionPath == "" || !ledger.ValidDeviceID(*volume) || !ledger.ValidName(*node) {
 		return errors.New("connect requires a valid -volume, -node, and -session path")
 	}
-	input := attach.ConnectSpec{Node: *node}
+	input := attach.ConnectSpec{Node: *node, ReadOnly: *readOnly}
 	if *previousFile != "" {
 		session, err := loadSession(*previousFile)
 		if err != nil {
@@ -240,6 +242,9 @@ func sameFile(first, second string) (bool, error) {
 
 func (o transferOptions) push(client *controlClient, session sessionFile) (transferReceipt, error) {
 	var result transferReceipt
+	if session.ReadOnly {
+		return result, errors.New("read-only session cannot write")
+	}
 	file, err := os.Open(o.file)
 	if err != nil {
 		return result, err
@@ -281,8 +286,17 @@ func (c *controlClient) checkRange(session sessionFile, offset, length int64) er
 	if err := c.json(http.MethodGet, "/v1/volumes/"+session.Volume, nil, &status); err != nil {
 		return err
 	}
-	if status.Volume.ID != session.Volume || status.Active == nil ||
-		status.Active.Node != session.Node || status.Active.Epoch != session.Epoch {
+	active := status.Active != nil && status.Active.Node == session.Node && status.Active.Epoch == session.Epoch
+	if session.ReadOnly {
+		active = false
+		for _, reader := range status.Readers {
+			if reader.Node == session.Node && reader.Epoch == session.Epoch && reader.ReadOnly {
+				active = true
+				break
+			}
+		}
+	}
+	if status.Volume.ID != session.Volume || !active {
 		return errors.New("session is not the currently active attachment")
 	}
 	if offset > status.Volume.Bytes || length > status.Volume.Bytes-offset {

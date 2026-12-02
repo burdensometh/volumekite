@@ -173,7 +173,7 @@ func credential(r *http.Request) (attach.Credential, error) {
 	if !ok || !strings.EqualFold(scheme, "VolumeKite") || len(token) != 48 {
 		return attach.Credential{}, fmt.Errorf("%w: missing device token", ledger.ErrFenced)
 	}
-	return attach.Credential{Node: node, Epoch: epoch, Token: token}, nil
+	return attach.Credential{Node: node, Epoch: epoch, Token: token, ReadOnly: r.Header.Get("VolumeKite-Read-Only") == "true"}, nil
 }
 
 func (a *API) read(w http.ResponseWriter, r *http.Request) {

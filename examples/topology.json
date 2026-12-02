@@ -10,9 +10,11 @@
   ],
   "classes": [
     {"name": "fast", "mode": "WaitForConsumer", "reclaim": "Delete", "zones": ["east"], "provision": true},
-    {"name": "keep", "mode": "Immediate", "reclaim": "Retain", "zones": ["west"], "provision": true}
+    {"name": "keep", "mode": "Immediate", "reclaim": "Retain", "zones": ["west"], "provision": true},
+    {"name": "readers", "mode": "Immediate", "reclaim": "Delete", "zones": ["east"], "provision": true, "sharedRead": true}
   ],
   "staticVolumes": [
-    {"name": "ready", "class": "fast", "pool": "east", "bytes": 4096}
+    {"name": "ready", "class": "fast", "pool": "east", "bytes": 4096},
+    {"name": "shared", "class": "readers", "pool": "east", "bytes": 4096}
   ]
 }

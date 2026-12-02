@@ -15,13 +15,15 @@ type AttachmentStatus struct {
 	Node      string `json:"node"`
 	Epoch     uint64 `json:"epoch"`
 	AttachKey string `json:"attachKey"`
+	ReadOnly  bool   `json:"readOnly,omitempty"`
 }
 
 type VolumeStatus struct {
-	Volume    ledger.Volume     `json:"volume"`
-	Active    *AttachmentStatus `json:"active,omitempty"`
-	Pending   string            `json:"pending,omitempty"`
-	NextEpoch uint64            `json:"nextEpoch,omitempty"`
+	Volume    ledger.Volume      `json:"volume"`
+	Active    *AttachmentStatus  `json:"active,omitempty"`
+	Readers   []AttachmentStatus `json:"readers,omitempty"`
+	Pending   string             `json:"pending,omitempty"`
+	NextEpoch uint64             `json:"nextEpoch,omitempty"`
 }
 
 type Status struct {
@@ -94,6 +96,26 @@ func volumeStatus(s *ledger.State, id string) VolumeStatus {
 			Epoch:     active.Epoch,
 			AttachKey: active.AttachKey,
 		}
+	}
+	if result.Volume.SharedRead {
+		result.Readers = []AttachmentStatus{}
+		for _, a := range s.SharedAttachments {
+			if a.Volume == id {
+				result.Readers = append(result.Readers, AttachmentStatus{
+					Volume:    a.Volume,
+					Node:      a.Node,
+					Epoch:     a.Epoch,
+					AttachKey: a.AttachKey,
+					ReadOnly:  true,
+				})
+			}
+		}
+		slices.SortFunc(result.Readers, func(a, b AttachmentStatus) int {
+			if a.Node != b.Node {
+				return cmp.Compare(a.Node, b.Node)
+			}
+			return cmp.Compare(a.Epoch, b.Epoch)
+		})
 	}
 	if intent := s.AttachIntents[id]; intent.Key != "" {
 		result.Pending = string(intent.Action)
@@ -208,6 +230,9 @@ func (c *Controller) Status() (Status, error) {
 			if s.Volumes[id].Phase == ledger.Allocated && s.AttachIntents[id].Key == "" {
 				result.Active++
 			}
+		}
+		for range s.SharedAttachments {
+			result.Active++
 		}
 		return nil
 	})

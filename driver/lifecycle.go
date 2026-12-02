@@ -118,6 +118,13 @@ func (d *Local) deleteFiles(dir, id string) error {
 		if access.Node != "" {
 			return fmt.Errorf("%w: device %q is attached", ledger.ErrConflict, id)
 		}
+		marker, err := readMarker(dir)
+		if err != nil {
+			return err
+		}
+		if len(marker.Readers) != 0 {
+			return fmt.Errorf("%w: device %q has active read-only attachments", ledger.ErrConflict, id)
+		}
 		if _, err := os.Lstat(trash); !errors.Is(err, fs.ErrNotExist) {
 			if err != nil {
 				return err

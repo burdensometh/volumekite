@@ -114,15 +114,16 @@ func (m *Manager) Complete(name string) error {
 		}
 		delete(s.Reservations, name)
 		v := ledger.Volume{
-			ID:        r.Volume,
-			Device:    receipt.Device,
-			Class:     r.Class,
-			Pool:      r.Pool,
-			Zone:      r.Zone,
-			Bytes:     r.Bytes,
-			Source:    ledger.Dynamic,
-			Reclaim:   r.Reclaim,
-			CreateKey: r.Key,
+			ID:         r.Volume,
+			Device:     receipt.Device,
+			Class:      r.Class,
+			Pool:       r.Pool,
+			Zone:       r.Zone,
+			Bytes:      r.Bytes,
+			Source:     ledger.Dynamic,
+			Reclaim:    r.Reclaim,
+			SharedRead: s.Classes[r.Class].SharedRead,
+			CreateKey:  r.Key,
 		}
 		s.PublishBinding(s.Claims[name], v)
 		return nil

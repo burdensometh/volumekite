@@ -39,6 +39,15 @@ curl -X POST http://127.0.0.1:8080/v1/claims/work/release
 
 The previous attachment can no longer read or write after handoff. Client transfers larger than 1 MiB use multiple individually fenced requests. A failed multi-request write reports the confirmed prefix. Reads publish the local output only after all chunks succeed. Session files contain credentials and are written with mode 0600.
 
+On a shared-read volume, `connect -read-only` creates an independent read-only session. Several read-only sessions can read the existing bytes concurrently.
+
+```sh
+./volumekite connect -volume s-shared -node worker-a -read-only -session ./reader-a.json
+./volumekite connect -volume s-shared -node worker-b -read-only -session ./reader-b.json
+./volumekite read -session ./reader-a.json -file input -length 15
+./volumekite read -session ./reader-b.json -file copy -length 15
+```
+
 Run the complete example in a fresh fixture with Python 3.
 
 ```sh
@@ -48,7 +57,8 @@ go test -run '^$' -bench 'Benchmark(StaticPlacement|CapacityView|AttachedRead)$'
 
 ## Placement and reclaim
 
-- A storage class chooses `Immediate` or `WaitForConsumer`, its allowed zones, dynamic provisioning permission, and `Delete` or `Retain`. Static inventory participates in both binding modes.
+- A storage class chooses `Immediate` or `WaitForConsumer`, its allowed zones, dynamic provisioning permission, `Delete` or `Retain`, and whether it selects shared reads. Static inventory participates in both binding modes.
+- A class with `sharedRead` gives each volume independent read-only attachments. Read-only attachments on the same volume can read existing content at the same time; every write through a read-only attachment fails, and a read-only attachment is mutually exclusive with the exclusive write attachment. A committed read-only attachment survives a restart and continues to read after other readers are released; releasing the last reader lets an exclusive writer attach. Volumes from classes without `sharedRead` keep the single-attachment behavior.
 - Provisioning prefers the smallest compatible free static volume and then its stable ID. Dynamic provisioning uses the pool with the most available bytes and breaks ties by zone and pool name. A reserved dynamic plan counts against free capacity before the file is created. The background queue processes pending claims in submission order.
 - Handing a volume to another node in the same zone requires the current attachment credential. Old requests are fenced by both the ledger and the physical marker. A same-node attach can recover the current credential for the trusted operator. Detach requires that credential.
 - `Delete` removes device files and returns pool capacity. The controller keeps binding and operation receipts for lookup. `Retain` leaves the device, its bytes and its capacity charge in place. Released attachments are fenced for both policies.
@@ -62,7 +72,7 @@ Writes accepting objects use `application/json`. A path name can also be include
 |---|---|
 | `PUT /nodes/{name}` | Register a node with its zone |
 | `PUT /pools/{name}` | Register inventory with zone and positive byte capacity |
-| `PUT /classes/{name}` | Register a class with binding mode, reclaim policy, provision flag and optional zones |
+| `PUT /classes/{name}` | Register a class with binding mode, reclaim policy, provision flag, optional zones and shared-read mode |
 | `PUT /static-volumes/{name}` | Register a managed static device using class, pool and bytes |
 | `PUT /claims/{name}` | Submit class and requested bytes |
 | `PUT /claims/{name}/consumer` | Set the consumer node |
@@ -70,14 +80,14 @@ Writes accepting objects use `application/json`. A path name can also be include
 | `POST /claims/{name}/reconcile`, `POST /claims/{name}/release` | Advance one claim or start and complete reclaim |
 | `GET /claims/{name}/binding`, `GET /claims/{name}/reclaim` | Get published binding or release receipts |
 | `GET /volumes`, `GET /volumes/{name}` | Inspect phase, pending and active epoch without attachment credentials |
-| `POST /volumes/{name}/attach`, `POST /volumes/{name}/detach` | Attach with node and optional previous credential, or detach with node, epoch and token |
+| `POST /volumes/{name}/attach`, `POST /volumes/{name}/detach` | Attach with node, optional previous credential and optional read-only request, or detach with node, epoch and token |
 | `GET /volumes/{name}/data?offset=0&length=12` | Read a byte range |
 | `PUT /volumes/{name}/data?offset=0` | Write octet-stream bytes |
 | `GET /device-receipts/{key}` | Inspect a physical operation receipt |
 | `GET /status`, `GET /topology?zone=east`, `GET /events?after=0` | Inspect metrics, topology and bounded event history |
 | `POST /tick`, `POST /recover` | Reconcile the queue or resume only durable operations |
 
-Data requests use the `VolumeKite-Node` and `VolumeKite-Epoch` headers and `Authorization: VolumeKite <token>`. Both reads and writes use zero-based, half-open byte ranges and limit each request to 1 MiB. Where the driver reports an I/O failure, a write may have reached the device before the failure. A replay of the same bytes to the same admitted range is safe.
+Data requests use the `VolumeKite-Node` and `VolumeKite-Epoch` headers and `Authorization: VolumeKite <token>`. A read-only attachment also sends `VolumeKite-Read-Only: true`, and the native client records the same flag in its session so it can be replayed. Both reads and writes use zero-based, half-open byte ranges and limit each request to 1 MiB. Where the driver reports an I/O failure, a write may have reached the device before the failure. A replay of the same bytes to the same admitted range is safe.
 
 ## State and recovery
 

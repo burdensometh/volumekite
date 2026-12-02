@@ -39,12 +39,17 @@ func DecodeV1(reader io.Reader) (*State, error) {
 	if err := d.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return nil, errors.New("v1 state must contain one JSON document")
 	}
+	// Older v1 snapshots predate shared reads; they never carry readers,
+	// so an absent collection decodes as empty and preserves exclusive
+	// attachment behavior.
+	if state.SharedAttachments == nil {
+		state.SharedAttachments = make(map[string]Attachment)
+	}
 	if err := state.Validate(); err != nil {
 		return nil, fmt.Errorf("validate v1 state: %w", err)
 	}
 	return &state, nil
 }
-
 func EncodeV1(writer io.Writer, state *State) error {
 	if err := state.Validate(); err != nil {
 		return err

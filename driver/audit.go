@@ -34,13 +34,19 @@ type AuditReport struct {
 }
 
 type expectation struct {
-	bytes     int64
-	first     Access
-	second    Access
-	alternate bool
-	missing   bool
-	present   bool
-	stage     string
+	bytes         int64
+	first         Access
+	second        Access
+	alternate     bool
+	missing       bool
+	present       bool
+	stage         string
+	shared        bool
+	readers       []Access
+	writer        Access
+	hasWriter     bool
+	secondReaders []Access
+	secondEpoch   uint64
 }
 
 func Audit(directory string, state *ledger.State) (AuditReport, error) {
@@ -83,12 +89,16 @@ func expectations(s *ledger.State) map[string]expectation {
 }
 
 func expectedVolume(s *ledger.State, v ledger.Volume) expectation {
+	ex := expectation{bytes: v.Bytes, present: true, stage: string(v.Phase)}
+	if v.SharedRead {
+		return expectedShared(s, v, ex)
+	}
 	a := s.Attachments[v.ID]
 	old := Access{Node: a.Node, Epoch: a.Epoch}
 	if a.Empty() {
 		old.Epoch = s.Epochs[v.ID]
 	}
-	ex := expectation{bytes: v.Bytes, first: old, present: true, stage: string(v.Phase)}
+	ex.first = old
 	if intent, ok := s.AttachIntents[v.ID]; ok {
 		ex.alternate = true
 		ex.stage = string(intent.Action)
@@ -106,6 +116,47 @@ func expectedVolume(s *ledger.State, v ledger.Volume) expectation {
 	case ledger.Reclaiming:
 		ex.alternate = true
 		ex.second = Access{Epoch: old.Epoch}
+		ex.missing = v.Reclaim == ledger.Delete
+	case ledger.Deleted:
+		ex.missing = true
+		ex.present = false
+	}
+	return ex
+}
+
+func expectedShared(s *ledger.State, v ledger.Volume, ex expectation) expectation {
+	ex.shared = true
+	ex.readers = readerAccesses(s.SharedAttachments, v.ID)
+	ex.first = Access{Epoch: s.Epochs[v.ID]}
+	if w := s.Attachments[v.ID]; !w.Empty() {
+		ex.hasWriter = true
+		ex.writer = Access{Node: w.Node, Epoch: w.Epoch}
+	}
+	if r, ok := s.Reclaims[v.Claim]; ok && v.Phase == ledger.Reclaiming && r.Shared {
+		// Reclaim removes the readers in order; accept either the
+		// committed set or a prefix of it at the same frontier.
+		ex.alternate = true
+		ex.secondEpoch = r.SharedEpoch
+		ex.secondReaders = []Access{}
+		for _, a := range r.SharedReaders {
+			ex.secondReaders = append(ex.secondReaders, Access{Node: a.Node, Epoch: a.Epoch, ReadOnly: true})
+		}
+	}
+	if intent, ok := s.AttachIntents[v.ID]; ok {
+		ex.stage = string(intent.Action)
+		ex.alternate = true
+		ex.secondEpoch = intent.Target.Epoch
+		switch intent.Action {
+		case ledger.AttachShared:
+			ex.secondReaders = append(slices.Clone(ex.readers), Access{Node: intent.Target.Node, Epoch: intent.Target.Epoch, ReadOnly: true})
+		case ledger.DetachShared:
+			ex.secondReaders = readerAccessesWithout(s.SharedAttachments, v.ID, intent.Target)
+		case ledger.Disconnect:
+			ex.secondReaders = []Access{}
+		}
+	}
+	switch v.Phase {
+	case ledger.Reclaiming:
 		ex.missing = v.Reclaim == ledger.Delete
 	case ledger.Deleted:
 		ex.missing = true
@@ -143,11 +194,79 @@ func (r *AuditReport) inspect(d *Local, id string, ex expectation) {
 	if info.Layout.Bytes != ex.bytes {
 		r.add(id, "capacity_mismatch", fmt.Sprintf("device has %d bytes, expected %d", info.Layout.Bytes, ex.bytes))
 	}
+	if ex.shared {
+		if ex.hasWriter {
+			tombstone := Access{Epoch: ex.writer.Epoch}
+			if len(info.Readers) != 0 ||
+				(info.Access != ex.writer && (!ex.alternate || info.Access != tombstone)) {
+				r.add(id, "attachment_mismatch", fmt.Sprintf("device marker is %+v; expected writer %+v", info.Access, ex.writer))
+			}
+			return
+		}
+		if info.Access.Node != "" {
+			r.add(id, "attachment_mismatch", "shared-read device must not carry an exclusive attachment")
+			return
+		}
+		readersOK := sameAccesses(info.Readers, ex.readers) ||
+			(ex.alternate && (sameAccesses(info.Readers, ex.secondReaders) || suffixOf(info.Readers, ex.secondReaders)))
+		epochOK := info.Access.Epoch == ex.first.Epoch || (ex.alternate && info.Access.Epoch == ex.secondEpoch)
+		if !readersOK || !epochOK {
+			r.add(id, "attachment_mismatch", fmt.Sprintf("device marker is epoch %d readers %+v; expected epoch %d readers %+v (%s)",
+				info.Access.Epoch, info.Readers, ex.first.Epoch, ex.readers, ex.stage))
+		}
+		return
+	}
 	if info.Access != ex.first && (!ex.alternate || info.Access != ex.second) {
 		r.add(id, "attachment_mismatch", fmt.Sprintf("device marker is %+v; expected ledger frontier %s", info.Access, ex.stage))
 	}
 }
 
+func sameAccesses(got, want []Access) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func suffixOf(got, want []Access) bool {
+	if len(got) > len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[len(want)-len(got)+i] {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *AuditReport) add(id, kind, detail string) {
 	r.Findings = append(r.Findings, Finding{Device: id, Kind: kind, Detail: detail})
+}
+
+func readerAccesses(shared map[string]ledger.Attachment, id string) []Access {
+	result := []Access{}
+	for _, a := range shared {
+		if a.Volume == id {
+			result = append(result, Access{Node: a.Node, Epoch: a.Epoch, ReadOnly: true})
+		}
+	}
+	slices.SortFunc(result, compareAccess)
+	return result
+}
+
+func readerAccessesWithout(shared map[string]ledger.Attachment, id string, gone ledger.Attachment) []Access {
+	result := []Access{}
+	for _, a := range shared {
+		if a.Volume == id && a.AttachKey != gone.AttachKey {
+			result = append(result, Access{Node: a.Node, Epoch: a.Epoch, ReadOnly: true})
+		}
+	}
+	slices.SortFunc(result, compareAccess)
+	return result
 }

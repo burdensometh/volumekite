@@ -89,6 +89,9 @@ func (c *controlClient) request(method, path string, query url.Values, body io.R
 		req.Header.Set("VolumeKite-Node", credential.Node)
 		req.Header.Set("VolumeKite-Epoch", strconv.FormatUint(credential.Epoch, 10))
 		req.Header.Set("Authorization", "VolumeKite "+credential.Token)
+		if credential.ReadOnly {
+			req.Header.Set("VolumeKite-Read-Only", "true")
+		}
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {

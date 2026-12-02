@@ -92,3 +92,18 @@ func TestEventRetentionCursor(t *testing.T) {
 		t.Fatalf("%v %v", e, cut)
 	}
 }
+
+func TestDecodeLegacyStateWithoutSharedCollection(t *testing.T) {
+	var encoded bytes.Buffer
+	if err := EncodeV1(&encoded, NewState()); err != nil {
+		t.Fatal(err)
+	}
+	legacy := strings.Replace(encoded.String(), "  \"sharedAttachments\": {},\n", "", 1)
+	if legacy == encoded.String() {
+		t.Fatal("shared collection was not present to remove")
+	}
+	state, err := DecodeV1(strings.NewReader(legacy))
+	if err != nil || state.SharedAttachments == nil || len(state.SharedAttachments) != 0 {
+		t.Fatalf("%+v %v", state, err)
+	}
+}

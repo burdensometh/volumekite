@@ -73,11 +73,12 @@ type Pool struct {
 }
 
 type StorageClass struct {
-	Name      string        `json:"name"`
-	Mode      BindingMode   `json:"mode"`
-	Reclaim   ReclaimPolicy `json:"reclaim"`
-	Zones     []string      `json:"zones,omitempty"`
-	Provision bool          `json:"provision"`
+	Name       string        `json:"name"`
+	Mode       BindingMode   `json:"mode"`
+	Reclaim    ReclaimPolicy `json:"reclaim"`
+	Zones      []string      `json:"zones,omitempty"`
+	Provision  bool          `json:"provision"`
+	SharedRead bool          `json:"sharedRead,omitempty"`
 }
 
 type ClaimSpec struct {
@@ -104,17 +105,18 @@ type StaticSpec struct {
 }
 
 type Volume struct {
-	ID        string        `json:"id"`
-	Class     string        `json:"class"`
-	Pool      string        `json:"pool"`
-	Zone      string        `json:"zone"`
-	Bytes     int64         `json:"bytes"`
-	Source    Source        `json:"source"`
-	Reclaim   ReclaimPolicy `json:"reclaim"`
-	Phase     VolumePhase   `json:"phase"`
-	Claim     string        `json:"claim,omitempty"`
-	Device    string        `json:"device"`
-	CreateKey string        `json:"createKey"`
+	ID         string        `json:"id"`
+	Class      string        `json:"class"`
+	Pool       string        `json:"pool"`
+	Zone       string        `json:"zone"`
+	Bytes      int64         `json:"bytes"`
+	Source     Source        `json:"source"`
+	Reclaim    ReclaimPolicy `json:"reclaim"`
+	SharedRead bool          `json:"sharedRead,omitempty"`
+	Phase      VolumePhase   `json:"phase"`
+	Claim      string        `json:"claim,omitempty"`
+	Device     string        `json:"device"`
+	CreateKey  string        `json:"createKey"`
 }
 
 type Reservation struct {
@@ -142,6 +144,7 @@ type Attachment struct {
 	Epoch     uint64 `json:"epoch"`
 	Token     string `json:"token"`
 	AttachKey string `json:"attachKey"`
+	ReadOnly  bool   `json:"readOnly,omitempty"`
 }
 
 type AttachAction string
@@ -149,6 +152,10 @@ type AttachAction string
 const (
 	Connect    AttachAction = "Attach"
 	Disconnect AttachAction = "Detach"
+	// AttachShared and DetachShared fence an independent read-only session
+	// that coexists with other sessions on a shared-read volume.
+	AttachShared AttachAction = "AttachShared"
+	DetachShared AttachAction = "DetachShared"
 )
 
 type AttachIntent struct {
@@ -160,12 +167,15 @@ type AttachIntent struct {
 }
 
 type ReclaimIntent struct {
-	Claim      string        `json:"claim"`
-	Volume     string        `json:"volume"`
-	Policy     ReclaimPolicy `json:"policy"`
-	DetachKey  string        `json:"detachKey,omitempty"`
-	Attachment Attachment    `json:"attachment"`
-	DeleteKey  string        `json:"deleteKey,omitempty"`
+	Claim         string        `json:"claim"`
+	Volume        string        `json:"volume"`
+	Policy        ReclaimPolicy `json:"policy"`
+	DetachKey     string        `json:"detachKey,omitempty"`
+	Attachment    Attachment    `json:"attachment"`
+	Shared        bool          `json:"shared,omitempty"`
+	SharedEpoch   uint64        `json:"sharedEpoch,omitempty"`
+	SharedReaders []Attachment  `json:"sharedReaders,omitempty"`
+	DeleteKey     string        `json:"deleteKey,omitempty"`
 }
 
 type DeviceReceipt struct {
@@ -217,6 +227,7 @@ type State struct {
 	Reservations      map[string]Reservation      `json:"reservations"`
 	StaticIntents     map[string]StaticIntent     `json:"staticIntents"`
 	Attachments       map[string]Attachment       `json:"attachments"`
+	SharedAttachments map[string]Attachment       `json:"sharedAttachments"`
 	AttachIntents     map[string]AttachIntent     `json:"attachIntents"`
 	Epochs            map[string]uint64           `json:"epochs"`
 	Reclaims          map[string]ReclaimIntent    `json:"reclaims"`
