@@ -11,14 +11,8 @@ import (
 )
 
 func (c *Controller) Submit(spec ledger.ClaimSpec) (ledger.Claim, error) {
-	if err := ledger.ValidateName("claim", spec.Name); err != nil {
+	if err := ledger.ValidateClaimSpec(spec); err != nil {
 		return ledger.Claim{}, err
-	}
-	if err := ledger.ValidateName("class", spec.Class); err != nil {
-		return ledger.Claim{}, err
-	}
-	if !ledger.ValidBytes(spec.Bytes) {
-		return ledger.Claim{}, fmt.Errorf("%w: claim bytes outside supported range", ledger.ErrInvalid)
 	}
 	c.gate.Lock()
 	defer c.gate.Unlock()
@@ -33,7 +27,7 @@ func (c *Controller) Submit(spec ledger.ClaimSpec) (ledger.Claim, error) {
 		return ledger.Claim{}, err
 	}
 	if existing.Name != "" {
-		if existing.ClaimSpec != spec {
+		if !ledger.SameClaimSpec(existing.ClaimSpec, spec) {
 			return ledger.Claim{}, conflict("claim %q already exists with another specification", spec.Name)
 		}
 		return existing, nil
@@ -127,10 +121,13 @@ func (c *Controller) reconcile(name string) (ReconcileResult, error) {
 			return nil
 		}
 		request = placement.Request{
-			Claim:    current.Name,
-			Class:    s.Classes[current.Class],
-			Bytes:    current.Bytes,
-			Consumer: s.Nodes[current.Consumer],
+			Claim:       current.Name,
+			Class:       s.Classes[current.Class],
+			Serial:      current.Serial,
+			Bytes:       current.Bytes,
+			Consumer:    s.Nodes[current.Consumer],
+			Stripes:     slices.Clone(current.Stripes),
+			StripeWidth: current.StripeWidth,
 		}
 		var err error
 		decision, err = c.planner.Choose(s, request)
@@ -154,6 +151,13 @@ func (c *Controller) reconcile(name string) (ReconcileResult, error) {
 
 func (c *Controller) fulfill(current ledger.Claim, request placement.Request, decision placement.Decision) error {
 	switch {
+	case decision.DynamicStripes:
+		if err := c.provision.Reserve(current.Name, request, decision, current.Revision); err != nil {
+			return err
+		}
+		return c.provision.Complete(current.Name)
+	case decision.Striped():
+		return c.provision.BindStatic(current.Name, request, decision, current.Revision)
 	case decision.Volume != "":
 		return c.provision.BindStatic(current.Name, request, decision, current.Revision)
 	case decision.Pool != "":

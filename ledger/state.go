@@ -40,8 +40,20 @@ func (s *State) Clone() *State {
 		out.Classes[name] = class
 	}
 	out.Claims = maps.Clone(s.Claims)
+	for name, claim := range out.Claims {
+		claim.Stripes = slices.Clone(claim.Stripes)
+		out.Claims[name] = claim
+	}
 	out.Volumes = maps.Clone(s.Volumes)
+	for id, volume := range out.Volumes {
+		volume.Stripes = slices.Clone(volume.Stripes)
+		out.Volumes[id] = volume
+	}
 	out.Reservations = maps.Clone(s.Reservations)
+	for name, reservation := range out.Reservations {
+		reservation.Stripes = slices.Clone(reservation.Stripes)
+		out.Reservations[name] = reservation
+	}
 	out.StaticIntents = maps.Clone(s.StaticIntents)
 	out.Attachments = maps.Clone(s.Attachments)
 	out.AttachIntents = maps.Clone(s.AttachIntents)
@@ -49,6 +61,10 @@ func (s *State) Clone() *State {
 	out.Reclaims = maps.Clone(s.Reclaims)
 	out.DeviceReceipts = maps.Clone(s.DeviceReceipts)
 	out.Bindings = maps.Clone(s.Bindings)
+	for name, binding := range out.Bindings {
+		binding.Stripes = slices.Clone(binding.Stripes)
+		out.Bindings[name] = binding
+	}
 	out.ReleaseReceipts = maps.Clone(s.ReleaseReceipts)
 	out.AttachmentChanges = maps.Clone(s.AttachmentChanges)
 	out.Events = slices.Clone(s.Events)
@@ -73,18 +89,21 @@ func (s *State) PublishBinding(claim Claim, volume Volume) {
 	claim.Revision = s.Revision
 	volume.Phase = Allocated
 	volume.Claim = claim.Name
+	volume.Stripes = slices.Clone(volume.Stripes)
 	s.Claims[claim.Name] = claim
 	s.Volumes[volume.ID] = volume
 	s.Bindings[claim.Name] = BindingReceipt{
-		Claim:     claim.Name,
-		Volume:    volume.ID,
-		Device:    volume.Device,
-		Pool:      volume.Pool,
-		Zone:      volume.Zone,
-		Bytes:     volume.Bytes,
-		Source:    volume.Source,
-		CreateKey: volume.CreateKey,
-		Revision:  s.Revision,
+		Claim:       claim.Name,
+		Volume:      volume.ID,
+		Device:      volume.Device,
+		Pool:        volume.Pool,
+		Zone:        volume.Zone,
+		Bytes:       volume.Bytes,
+		Source:      volume.Source,
+		Stripes:     slices.Clone(volume.Stripes),
+		StripeWidth: volume.StripeWidth,
+		CreateKey:   volume.CreateKey,
+		Revision:    s.Revision,
 	}
 }
 
@@ -118,13 +137,31 @@ func (s *State) PoolUsage() (map[string]PoolUsage, error) {
 		usage[key] = PoolUsage{Pool: pool, Free: pool.Bytes}
 	}
 	for _, volume := range s.Volumes {
-		if volume.OccupiesPool() {
-			if err := charge(usage, volume.Pool, volume.Bytes, false); err != nil {
-				return nil, err
+		if !volume.OccupiesPool() {
+			continue
+		}
+		if geometry, striped := volume.Geometry(); striped {
+			for _, stripe := range geometry.Stripes {
+				if err := charge(usage, stripe.Pool, stripe.Bytes, false); err != nil {
+					return nil, err
+				}
 			}
+			continue
+		}
+		if err := charge(usage, volume.Pool, volume.Bytes, false); err != nil {
+			return nil, err
 		}
 	}
 	for _, reservation := range s.Reservations {
+		if len(reservation.Stripes) != 0 {
+			geometry := StripeGeometry{Stripes: reservation.Stripes, Width: reservation.StripeWidth}
+			for _, stripe := range geometry.Stripes {
+				if err := charge(usage, stripe.Pool, stripe.Bytes, true); err != nil {
+					return nil, err
+				}
+			}
+			continue
+		}
 		if err := charge(usage, reservation.Pool, reservation.Bytes, true); err != nil {
 			return nil, err
 		}

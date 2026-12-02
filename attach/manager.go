@@ -104,12 +104,8 @@ func (m *Manager) target(id, nodeName string) (ledger.Volume, ledger.Attachment,
 }
 
 func (m *Manager) beginConnect(v ledger.Volume, previous ledger.Attachment, node string) error {
-	layout, err := m.device.Describe(v.Device)
-	if err != nil {
-		return fmt.Errorf("describe attach device: %w", err)
-	}
-	if layout != (driver.Layout{ID: v.Device, Bytes: v.Bytes}) {
-		return fmt.Errorf("%w: device layout no longer matches volume %q", ledger.ErrConflict, v.ID)
+	if err := m.verifyLayout(v); err != nil {
+		return err
 	}
 	var entropy [24]byte
 	if _, err := rand.Read(entropy[:]); err != nil {
@@ -117,7 +113,7 @@ func (m *Manager) beginConnect(v ledger.Volume, previous ledger.Attachment, node
 	}
 	token := hex.EncodeToString(entropy[:])
 	return m.store.Update("attach.begin", v.ID, func(s *ledger.State) error {
-		if s.Attachments[v.ID] != previous || s.AttachIntents[v.ID].Key != "" || s.Volumes[v.ID] != v {
+		if s.Attachments[v.ID] != previous || s.AttachIntents[v.ID].Key != "" || !ledger.SameVolume(s.Volumes[v.ID], v) {
 			return fmt.Errorf("%w: attach precondition changed", ledger.ErrConflict)
 		}
 		if s.Epochs[v.ID] == math.MaxUint64 {
@@ -125,6 +121,9 @@ func (m *Manager) beginConnect(v ledger.Volume, previous ledger.Attachment, node
 		}
 		epoch := s.Epochs[v.ID] + 1
 		key := "attach-" + v.ID + "-" + strconv.FormatUint(epoch, 10)
+		if geometry, striped := v.Geometry(); striped {
+			key = ledger.ChildAttachKey(geometry.Stripes[0].Device, epoch)
+		}
 		target := ledger.Attachment{Volume: v.ID, Node: node, Epoch: epoch, Token: token, AttachKey: key}
 		s.Epochs[v.ID] = epoch
 		s.AttachIntents[v.ID] = ledger.AttachIntent{
@@ -138,12 +137,42 @@ func (m *Manager) beginConnect(v ledger.Volume, previous ledger.Attachment, node
 	})
 }
 
+// verifyLayout checks every backing device against the volume's frozen layout.
+func (m *Manager) verifyLayout(v ledger.Volume) error {
+	if geometry, striped := v.Geometry(); striped {
+		if err := geometry.ValidateGeometry(); err != nil {
+			return err
+		}
+		for _, stripe := range geometry.Stripes {
+			layout, err := m.device.Describe(stripe.Device)
+			if err != nil {
+				return fmt.Errorf("describe stripe %s: %w", stripe.Device, err)
+			}
+			if layout != (driver.Layout{ID: stripe.Device, Bytes: stripe.Bytes}) {
+				return fmt.Errorf("%w: stripe device no longer matches volume %q", ledger.ErrConflict, v.ID)
+			}
+		}
+		return nil
+	}
+	layout, err := m.device.Describe(v.Device)
+	if err != nil {
+		return fmt.Errorf("describe attach device: %w", err)
+	}
+	if layout != (driver.Layout{ID: v.Device, Bytes: v.Bytes}) {
+		return fmt.Errorf("%w: device layout no longer matches volume %q", ledger.ErrConflict, v.ID)
+	}
+	return nil
+}
+
 func (m *Manager) Disconnect(id string, credential Credential) (ledger.DeviceReceipt, error) {
-	_, active, pending, _, err := m.target(id, credential.Node)
+	v, active, pending, _, err := m.target(id, credential.Node)
 	if err != nil {
 		return ledger.DeviceReceipt{}, err
 	}
 	key := "detach-attach-" + id + "-" + strconv.FormatUint(credential.Epoch, 10)
+	if len(v.Stripes) != 0 {
+		key = ledger.ChildDetachKey(v.Stripes[0].Device, credential.Epoch)
+	}
 	if !credential.matches(active) {
 		return m.repliedDetach(key, credential)
 	}
@@ -194,7 +223,7 @@ func (m *Manager) Complete(id string) (ledger.Attachment, error) {
 	if intent.Key == "" {
 		return ledger.Attachment{}, fmt.Errorf("%w: no pending attach for %q", ledger.ErrNotFound, id)
 	}
-	receipt, err := m.physical(v.Device, intent)
+	receipts, err := m.physical(v, intent)
 	if err != nil {
 		return ledger.Attachment{}, err
 	}
@@ -203,10 +232,12 @@ func (m *Manager) Complete(id string) (ledger.Attachment, error) {
 		if s.AttachIntents[id] != intent {
 			return fmt.Errorf("%w: attach intent changed", ledger.ErrConflict)
 		}
-		if err := s.PutDeviceReceipt(receipt); err != nil {
-			return err
+		for _, receipt := range receipts {
+			if err := s.PutDeviceReceipt(receipt); err != nil {
+				return err
+			}
 		}
-		if err := s.PublishAttachmentChange(intent, receipt); err != nil {
+		if err := s.PublishAttachmentChange(intent, physicalReceipts(receipts)); err != nil {
 			return err
 		}
 		if intent.Action == ledger.Connect {
@@ -224,20 +255,60 @@ func (m *Manager) Complete(id string) (ledger.Attachment, error) {
 	return result, nil
 }
 
-func (m *Manager) physical(device string, intent ledger.AttachIntent) (ledger.DeviceReceipt, error) {
+// physical applies an attach transition to every backing device. A striped
+// volume is fenced as one unit: the first child carries the ledger receipt and
+// every other child is moved with the same epoch and marker.
+func (m *Manager) physical(v ledger.Volume, intent ledger.AttachIntent) ([]ledger.DeviceReceipt, error) {
 	previous := deviceAccess(intent.Previous)
+	geometry, striped := v.Geometry()
+	if !striped {
+		switch intent.Action {
+		case ledger.Connect:
+			receipt, err := m.device.Connect(driver.ConnectRequest{
+				Key: intent.Key, Device: v.Device, Target: deviceAccess(intent.Target), Previous: previous,
+			})
+			return []ledger.DeviceReceipt{receipt}, err
+		case ledger.Disconnect:
+			receipt, err := m.device.Disconnect(driver.DisconnectRequest{
+				Key: intent.Key, Device: v.Device, Previous: previous,
+			})
+			return []ledger.DeviceReceipt{receipt}, err
+		default:
+			return nil, fmt.Errorf("%w: unrecognized attach action", ledger.ErrInvalid)
+		}
+	}
+	compound, ok := m.device.(driver.Compound)
+	if !ok {
+		return nil, fmt.Errorf("%w: device driver cannot fence a striped volume", ledger.ErrConflict)
+	}
+	devices := make([]string, len(geometry.Stripes))
+	for i, stripe := range geometry.Stripes {
+		devices[i] = stripe.Device
+	}
 	switch intent.Action {
 	case ledger.Connect:
-		return m.device.Connect(driver.ConnectRequest{
-			Key: intent.Key, Device: device, Target: deviceAccess(intent.Target), Previous: previous,
-		})
+		keys := make([]string, len(devices))
+		for i, device := range devices {
+			keys[i] = ledger.ChildAttachKey(device, intent.Target.Epoch)
+		}
+		return compound.ConnectAll(keys, devices, deviceAccess(intent.Target), previous)
 	case ledger.Disconnect:
-		return m.device.Disconnect(driver.DisconnectRequest{
-			Key: intent.Key, Device: device, Previous: previous,
-		})
+		keys := make([]string, len(devices))
+		for i, device := range devices {
+			keys[i] = ledger.ChildDetachKey(device, intent.Previous.Epoch)
+		}
+		return compound.DisconnectAll(keys, devices, previous)
 	default:
-		return ledger.DeviceReceipt{}, fmt.Errorf("%w: unrecognized attach action", ledger.ErrInvalid)
+		return nil, fmt.Errorf("%w: unrecognized attach action", ledger.ErrInvalid)
 	}
+}
+
+// physicalReceipts is the first backing device receipt of an attach transition.
+func physicalReceipts(receipts []ledger.DeviceReceipt) ledger.DeviceReceipt {
+	if len(receipts) == 0 {
+		return ledger.DeviceReceipt{}
+	}
+	return receipts[0]
 }
 
 func deviceAccess(a ledger.Attachment) driver.Access {

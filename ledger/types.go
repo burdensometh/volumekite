@@ -52,6 +52,10 @@ const (
 	Reclaiming VolumePhase = "Reclaiming"
 	Retained   VolumePhase = "Retained"
 	Deleted    VolumePhase = "Deleted"
+	// Consumed marks a static child device that backs a striped volume. It is
+	// no longer independently placeable and its bytes are charged through the
+	// striped volume that owns it.
+	Consumed VolumePhase = "Consumed"
 )
 
 type Source string
@@ -84,6 +88,10 @@ type ClaimSpec struct {
 	Name  string `json:"name"`
 	Class string `json:"class"`
 	Bytes int64  `json:"bytes"`
+	// Stripes requests a striped volume over the named static devices. A
+	// claim with no stripes uses the original single-device placement.
+	Stripes     []string `json:"stripes,omitempty"`
+	StripeWidth int64    `json:"stripeWidth,omitempty"`
 }
 
 type Claim struct {
@@ -103,18 +111,29 @@ type StaticSpec struct {
 	Bytes int64  `json:"bytes"`
 }
 
+// Stripe records one child device of a striped volume. The stripe width and
+// the mapping from logical offsets to child offsets are fixed when the volume
+// is created and never change afterwards.
+type Stripe struct {
+	Device string `json:"device"`
+	Pool   string `json:"pool"`
+	Bytes  int64  `json:"bytes"`
+}
+
 type Volume struct {
-	ID        string        `json:"id"`
-	Class     string        `json:"class"`
-	Pool      string        `json:"pool"`
-	Zone      string        `json:"zone"`
-	Bytes     int64         `json:"bytes"`
-	Source    Source        `json:"source"`
-	Reclaim   ReclaimPolicy `json:"reclaim"`
-	Phase     VolumePhase   `json:"phase"`
-	Claim     string        `json:"claim,omitempty"`
-	Device    string        `json:"device"`
-	CreateKey string        `json:"createKey"`
+	ID          string        `json:"id"`
+	Class       string        `json:"class"`
+	Pool        string        `json:"pool"`
+	Zone        string        `json:"zone"`
+	Bytes       int64         `json:"bytes"`
+	Source      Source        `json:"source"`
+	Reclaim     ReclaimPolicy `json:"reclaim"`
+	Phase       VolumePhase   `json:"phase"`
+	Claim       string        `json:"claim,omitempty"`
+	Device      string        `json:"device"`
+	Stripes     []Stripe      `json:"stripes,omitempty"`
+	StripeWidth int64         `json:"stripeWidth,omitempty"`
+	CreateKey   string        `json:"createKey"`
 }
 
 type Reservation struct {
@@ -126,6 +145,8 @@ type Reservation struct {
 	Pool          string        `json:"pool"`
 	Zone          string        `json:"zone"`
 	Bytes         int64         `json:"bytes"`
+	Stripes       []Stripe      `json:"stripes,omitempty"`
+	StripeWidth   int64         `json:"stripeWidth,omitempty"`
 	Reclaim       ReclaimPolicy `json:"reclaim"`
 }
 
@@ -166,6 +187,9 @@ type ReclaimIntent struct {
 	DetachKey  string        `json:"detachKey,omitempty"`
 	Attachment Attachment    `json:"attachment"`
 	DeleteKey  string        `json:"deleteKey,omitempty"`
+	// Striped reclaims fence and delete every child device as one group.
+	// The singular fields above stay empty for a striped volume.
+	Striped bool `json:"striped,omitempty"`
 }
 
 type DeviceReceipt struct {
@@ -178,15 +202,17 @@ type DeviceReceipt struct {
 }
 
 type BindingReceipt struct {
-	Claim     string `json:"claim"`
-	Volume    string `json:"volume"`
-	Device    string `json:"device"`
-	Pool      string `json:"pool"`
-	Zone      string `json:"zone"`
-	Bytes     int64  `json:"bytes"`
-	Source    Source `json:"source"`
-	CreateKey string `json:"createKey"`
-	Revision  uint64 `json:"revision"`
+	Claim       string   `json:"claim"`
+	Volume      string   `json:"volume"`
+	Device      string   `json:"device"`
+	Pool        string   `json:"pool"`
+	Zone        string   `json:"zone"`
+	Bytes       int64    `json:"bytes"`
+	Source      Source   `json:"source"`
+	Stripes     []Stripe `json:"stripes,omitempty"`
+	StripeWidth int64    `json:"stripeWidth,omitempty"`
+	CreateKey   string   `json:"createKey"`
+	Revision    uint64   `json:"revision"`
 }
 
 type ReclaimReceipt struct {
@@ -251,7 +277,7 @@ func ValidateName(kind, value string) error {
 
 func ValidDeviceID(id string) bool {
 	prefix, value, ok := strings.Cut(id, "-")
-	return ok && (prefix == "d" || prefix == "s") && ValidName(value)
+	return ok && (prefix == "d" || prefix == "s" || prefix == "ss") && ValidName(value)
 }
 
 func ValidPolicy(p ReclaimPolicy) bool {
@@ -291,7 +317,7 @@ func ClassAllows(class StorageClass, zone string) bool {
 }
 
 func (v Volume) OccupiesPool() bool {
-	return v.Phase != Deleted
+	return v.Phase != Deleted && v.Phase != Consumed
 }
 
 func (a Attachment) Empty() bool {

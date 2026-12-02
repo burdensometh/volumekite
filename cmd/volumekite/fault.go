@@ -17,7 +17,7 @@ var driverOperations = []string{"create", "attach", "detach", "delete", "read", 
 var transactions = []string{
 	"node.create", "pool.create", "class.create", "static.reserve", "static.publish",
 	"claim.submit", "claim.consumer", "claim.wait", "reservation.create",
-	"binding.static", "binding.dynamic", "attach.begin", "detach.begin", "attach.publish",
+	"binding.static", "binding.striped", "binding.dynamic", "binding.dynamic.striped", "attach.begin", "detach.begin", "attach.publish",
 	"reclaim.begin", "reclaim.publish",
 }
 

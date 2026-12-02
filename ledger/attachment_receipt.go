@@ -38,7 +38,12 @@ func digest(token string) string {
 }
 
 func (s *State) PublishAttachmentChange(intent AttachIntent, receipt DeviceReceipt) error {
-	if intent.Key != receipt.Key || intent.Volume != receipt.Device || string(intent.Action) != receipt.Action ||
+	striped := len(s.Volumes[intent.Volume].Stripes) != 0
+	deviceOK := intent.Volume == receipt.Device
+	if striped {
+		deviceOK = receipt.Device == s.Volumes[intent.Volume].Stripes[0].Device
+	}
+	if intent.Key != receipt.Key || !deviceOK || string(intent.Action) != receipt.Action ||
 		intent.Target.Node != receipt.Node || intent.Target.Epoch != receipt.Epoch {
 		return fmt.Errorf("%w: attachment receipt disagrees with its intent", ErrConflict)
 	}
@@ -65,19 +70,24 @@ func (s *State) validateAttachmentChanges() error {
 	for key, change := range s.AttachmentChanges {
 		r := s.DeviceReceipts[key]
 		v := s.Volumes[change.Volume]
+		plainDevice := r.Device
+		if len(v.Stripes) != 0 {
+			plainDevice = v.Stripes[0].Device
+		}
 		if v.ID == "" || key != change.Key || r.Action != string(change.Action) ||
-			r.Device != v.Device || r.Node != change.Node || r.Epoch != change.Epoch ||
+			r.Device != plainDevice || r.Node != change.Node || r.Epoch != change.Epoch ||
 			change.Revision == 0 || change.Revision > s.Revision || change.Epoch > s.Epochs[change.Volume] {
 			return invalid("bad attachment change receipt %q", key)
 		}
 		connectKey := attachmentKey(change.Volume, change.Epoch)
 		switch change.Action {
 		case Connect:
-			if key != connectKey || change.Previous.Epoch >= change.Epoch {
+			if (len(v.Stripes) == 0 && key != connectKey) || (len(v.Stripes) != 0 && !isChildKey(v, key, change.Epoch, "attach-")) ||
+				change.Previous.Epoch >= change.Epoch {
 				return invalid("attachment change %q has invalid connect order", key)
 			}
 		case Disconnect:
-			if key != "detach-"+connectKey ||
+			if (len(v.Stripes) == 0 && key != "detach-"+connectKey) || (len(v.Stripes) != 0 && !isChildKey(v, key, change.Epoch, "detach-attach-")) ||
 				change.Previous.Epoch != change.Epoch || change.Previous.Node != change.Node {
 				return invalid("attachment change %q has invalid detach order", key)
 			}
@@ -97,6 +107,16 @@ func (s *State) validateAttachmentChanges() error {
 	return nil
 }
 
+// isChildKey reports whether key names the first child device of a striped
+// volume at the given epoch with the given detach prefix.
+func isChildKey(v Volume, key string, epoch uint64, prefix string) bool {
+	if len(v.Stripes) == 0 {
+		return false
+	}
+	want := prefix + v.Stripes[0].Device + "-" + strconv.FormatUint(epoch, 10)
+	return key == want
+}
+
 func attachmentKey(volume string, epoch uint64) string {
 	return "attach-" + volume + "-" + strconv.FormatUint(epoch, 10)
 }
@@ -107,7 +127,12 @@ func (s *State) validatePriorChange(change AttachmentChange) error {
 		return nil
 	}
 	raw, err := hex.DecodeString(p.TokenDigest)
-	old := s.AttachmentChanges[attachmentKey(change.Volume, p.Epoch)]
+	volume := s.Volumes[change.Volume]
+	oldKey := attachmentKey(change.Volume, p.Epoch)
+	if len(volume.Stripes) != 0 {
+		oldKey = ChildAttachKey(volume.Stripes[0].Device, p.Epoch)
+	}
+	old := s.AttachmentChanges[oldKey]
 	if err != nil || len(raw) != sha256.Size || p.Epoch == 0 || old.Action != Connect ||
 		old.Node != p.Node || old.Revision >= change.Revision {
 		return invalid("attachment change %q has invalid prior identity", change.Key)

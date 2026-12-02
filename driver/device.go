@@ -51,6 +51,18 @@ type Device interface {
 	Write(id string, access Access, offset int64, data []byte) error
 }
 
+// Compound is an optional capability for devices that back striped volumes.
+// A controller falls back to single-device fencing when it is absent.
+type Compound interface {
+	// ConnectAll first moves the first named device, then the rest. Every
+	// requested target must be reachable from the same current markers.
+	ConnectAll(keys []string, devices []string, target Access, previous Access) ([]ledger.DeviceReceipt, error)
+	// DisconnectAll marks every named device with a detach tombstone.
+	DisconnectAll(keys []string, devices []string, previous Access) ([]ledger.DeviceReceipt, error)
+	// DeleteAll removes every named device as one group.
+	DeleteAll(keys []string, devices []string) ([]ledger.DeviceReceipt, error)
+}
+
 type Stats struct {
 	Descriptions uint64 `json:"descriptions"`
 	Reads        uint64 `json:"reads"`

@@ -76,10 +76,57 @@ func expectations(s *ledger.State) map[string]expectation {
 	for id, pending := range s.StaticIntents {
 		result[id] = expectation{bytes: pending.Spec.Bytes, present: true, missing: true, stage: "registering"}
 	}
-	for id, volume := range s.Volumes {
-		result[id] = expectedVolume(s, volume)
+	children := make(map[string]bool)
+	for _, volume := range s.Volumes {
+		if geometry, striped := volume.Geometry(); striped {
+			for _, stripe := range geometry.Stripes {
+				children[stripe.Device] = true
+				result[stripe.Device] = expectedChild(s, volume, stripe)
+			}
+		}
+	}
+	for _, volume := range s.Volumes {
+		// A child device's presence and attachment follow the striped volume
+		// that owns it, never its own standalone inventory record.
+		if children[volume.ID] || len(volume.Stripes) != 0 {
+			continue
+		}
+		result[volume.ID] = expectedVolume(s, volume)
 	}
 	return result
+}
+
+// expectedChild describes a backing device of a striped volume. Its attachment
+// marker follows the striped volume's epoch, and its presence follows the
+// volume phase rather than any single-device identity.
+func expectedChild(s *ledger.State, v ledger.Volume, stripe ledger.Stripe) expectation {
+	a := s.Attachments[v.ID]
+	old := Access{Node: a.Node, Epoch: a.Epoch}
+	if a.Empty() {
+		old.Epoch = s.Epochs[v.ID]
+	}
+	ex := expectation{bytes: stripe.Bytes, first: old, present: true, stage: string(v.Phase)}
+	if intent, ok := s.AttachIntents[v.ID]; ok {
+		ex.alternate = true
+		ex.stage = string(intent.Action)
+		ex.second = Access{Epoch: intent.Target.Epoch}
+		if intent.Action == ledger.Connect {
+			ex.second.Node = intent.Target.Node
+			if a.Empty() {
+				ex.first.Epoch = intent.Target.Epoch - 1
+			}
+		}
+	}
+	switch v.Phase {
+	case ledger.Reclaiming:
+		ex.alternate = true
+		ex.second = Access{Epoch: old.Epoch}
+		ex.missing = v.Reclaim == ledger.Delete
+	case ledger.Deleted:
+		ex.missing = true
+		ex.present = false
+	}
+	return ex
 }
 
 func expectedVolume(s *ledger.State, v ledger.Volume) expectation {

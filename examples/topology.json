@@ -13,6 +13,8 @@
     {"name": "keep", "mode": "Immediate", "reclaim": "Retain", "zones": ["west"], "provision": true}
   ],
   "staticVolumes": [
-    {"name": "ready", "class": "fast", "pool": "east", "bytes": 4096}
+    {"name": "ready", "class": "fast", "pool": "east", "bytes": 4096},
+    {"name": "striped-a", "class": "fast", "pool": "east", "bytes": 8192},
+    {"name": "striped-b", "class": "fast", "pool": "east", "bytes": 8192}
   ]
 }

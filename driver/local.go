@@ -24,6 +24,7 @@ const (
 type Local struct {
 	directory    string
 	hook         ledger.Hook
+	group        sync.Mutex
 	locks        [64]sync.Mutex
 	descriptions atomic.Uint64
 	reads        atomic.Uint64

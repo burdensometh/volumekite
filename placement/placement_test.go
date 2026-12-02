@@ -102,3 +102,41 @@ func BenchmarkCapacityView(b *testing.B) {
 		}
 	}
 }
+
+func TestDynamicStripingAcrossPools(t *testing.T) {
+	s := ledger.NewState()
+	class := ledger.StorageClass{Name: "spread", Mode: ledger.Immediate, Provision: true}
+	for _, p := range []ledger.Pool{
+		{Name: "big", Zone: "east", Bytes: 65536},
+		{Name: "small-a", Zone: "east", Bytes: 12288},
+		{Name: "small-b", Zone: "east", Bytes: 12288},
+	} {
+		s.Pools[p.Name] = p
+	}
+	// A single pool fits, so no striping.
+	picked, err := (Planner{}).Choose(s, Request{Serial: 1, Class: class, Bytes: 20000})
+	if err != nil || picked.Striped() || picked.Pool != "big" {
+		t.Fatalf("%+v %v", picked, err)
+	}
+	// Remove the big pool: the two small pools now stripe.
+	delete(s.Pools, "big")
+	picked, err = (Planner{}).Choose(s, Request{Serial: 2, Class: class, Bytes: 20000})
+	if err != nil || !picked.Striped() || !picked.DynamicStripes || len(picked.Stripes) != 2 {
+		t.Fatalf("%+v %v", picked, err)
+	}
+	for _, stripe := range picked.Stripes {
+		if stripe.Bytes%picked.StripeWidth != 0 {
+			t.Fatalf("unaligned child %+v", stripe)
+		}
+	}
+	// The chosen child set must cover the logical request.
+	geometry := ledger.StripeGeometry{Stripes: picked.Stripes, Width: picked.StripeWidth}
+	if geometry.Bytes() < 20000 {
+		t.Fatalf("striped set too small: %d", geometry.Bytes())
+	}
+	// A request too large for every pool combined still fails capacity.
+	picked, err = (Planner{}).Choose(s, Request{Serial: 3, Class: class, Bytes: 40000})
+	if err != nil || picked.Reason != NoCapacity {
+		t.Fatalf("%+v %v", picked, err)
+	}
+}

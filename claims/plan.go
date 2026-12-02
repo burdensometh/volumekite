@@ -1,6 +1,8 @@
 package claims
 
 import (
+	"slices"
+
 	"volumekite/ledger"
 	"volumekite/placement"
 )
@@ -19,6 +21,8 @@ type PlanResult struct {
 	Reason         placement.Reason  `json:"reason,omitempty"`
 	RequestedBytes int64             `json:"requestedBytes"`
 	VolumeBytes    int64             `json:"volumeBytes,omitempty"`
+	Stripes        []ledger.Stripe   `json:"stripes,omitempty"`
+	StripeWidth    int64             `json:"stripeWidth,omitempty"`
 	StaticExamined int               `json:"staticExamined"`
 	PoolsExamined  int               `json:"poolsExamined"`
 }
@@ -46,6 +50,12 @@ func (c *Controller) Plan(name string) (PlanResult, error) {
 			r := s.Reservations[name]
 			result.Action, result.Volume = "ResumeProvision", r.Volume
 			result.Pool, result.Zone, result.VolumeBytes = r.Pool, r.Zone, r.Bytes
+			if len(r.Stripes) != 0 {
+				result.Action = "ResumeStripedProvision"
+				result.Stripes = r.Stripes
+				result.StripeWidth = r.StripeWidth
+				result.VolumeBytes = ledger.StripeGeometry{Stripes: r.Stripes, Width: r.StripeWidth}.Bytes()
+			}
 		default:
 			v := s.Volumes[pending.Volume]
 			result.Action, result.Volume = "Observe", v.ID
@@ -58,10 +68,13 @@ func (c *Controller) Plan(name string) (PlanResult, error) {
 
 func (c *Controller) planPending(s *ledger.State, pending ledger.Claim, result *PlanResult) error {
 	request := placement.Request{
-		Claim:    pending.Name,
-		Class:    s.Classes[pending.Class],
-		Bytes:    pending.Bytes,
-		Consumer: s.Nodes[pending.Consumer],
+		Claim:       pending.Name,
+		Class:       s.Classes[pending.Class],
+		Serial:      pending.Serial,
+		Bytes:       pending.Bytes,
+		Consumer:    s.Nodes[pending.Consumer],
+		Stripes:     slices.Clone(pending.Stripes),
+		StripeWidth: pending.StripeWidth,
 	}
 	decision, err := c.planner.Choose(s, request)
 	if err != nil {
@@ -70,6 +83,11 @@ func (c *Controller) planPending(s *ledger.State, pending ledger.Claim, result *
 	result.Zone, result.Pool, result.Volume = decision.Zone, decision.Pool, decision.Volume
 	result.StaticExamined, result.PoolsExamined = decision.StaticExamined, decision.PoolsExamined
 	switch {
+	case decision.Striped():
+		result.Action = "BindStriped"
+		result.Stripes = decision.Stripes
+		result.StripeWidth = decision.StripeWidth
+		result.VolumeBytes = ledger.StripeGeometry{Stripes: decision.Stripes, Width: decision.StripeWidth}.Bytes()
 	case decision.Volume != "":
 		result.Action = "BindStatic"
 		result.VolumeBytes = s.Volumes[decision.Volume].Bytes

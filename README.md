@@ -51,6 +51,9 @@ go test -run '^$' -bench 'Benchmark(StaticPlacement|CapacityView|AttachedRead)$'
 - A storage class chooses `Immediate` or `WaitForConsumer`, its allowed zones, dynamic provisioning permission, and `Delete` or `Retain`. Static inventory participates in both binding modes.
 - Provisioning prefers the smallest compatible free static volume and then its stable ID. Dynamic provisioning uses the pool with the most available bytes and breaks ties by zone and pool name. A reserved dynamic plan counts against free capacity before the file is created. The background queue processes pending claims in submission order.
 - Handing a volume to another node in the same zone requires the current attachment credential. Old requests are fenced by both the ledger and the physical marker. A same-node attach can recover the current credential for the trusted operator. Detach requires that credential.
+- A claim may name several registered static devices with `stripes` and a `stripeWidth` (a multiple of 4096). They must share one zone and class, and their sizes must be a whole number of stripe units. The controller joins them into one striped volume whose logical offsets map round-robin across equal-width runs, so a contiguous read or write returns exactly the bytes of one continuous device. The stripe set and width are frozen at binding time.
+- When a dynamic claim is larger than any single pool in its zone, and provisioning is allowed, the controller stripes it across several pools in that zone: one child device per pool, each sized to cover an equal share of the request and aligned to stripe units. The chosen pools and child sizes are committed as a reservation before any file is created, so capacity is charged once per child and a retry plans the same layout.
+- A striped volume publishes only after every child exists with the expected layout. A failure to inspect or create any child leaves the claim `Pending` and never exposes a partially backed volume. Attach, detach, and delete fence the entire child group; a missing or changed child makes the whole volume unavailable rather than reading its range as zeros. Retain releases the attachment but keeps each child held and charged; Delete removes every child and returns its capacity.
 - `Delete` removes device files and returns pool capacity. The controller keeps binding and operation receipts for lookup. `Retain` leaves the device, its bytes and its capacity charge in place. Released attachments are fenced for both policies.
 - The controller serializes lifecycle mutations and waits for admitted I/O to drain before mutation. A workspace has one controller owner. Startup resumes committed pending intents. The recovery route also permits operator-driven retries. Recovery can report an individual device failure while continuing other pending operations.
 
@@ -64,7 +67,7 @@ Writes accepting objects use `application/json`. A path name can also be include
 | `PUT /pools/{name}` | Register inventory with zone and positive byte capacity |
 | `PUT /classes/{name}` | Register a class with binding mode, reclaim policy, provision flag and optional zones |
 | `PUT /static-volumes/{name}` | Register a managed static device using class, pool and bytes |
-| `PUT /claims/{name}` | Submit class and requested bytes |
+| `PUT /claims/{name}` | Submit class, requested bytes, and optional `stripes` and `stripeWidth` |
 | `PUT /claims/{name}/consumer` | Set the consumer node |
 | `GET /claims`, `GET /claims/{name}`, `GET /claims/{name}/plan` | Read claim state and preview placement |
 | `POST /claims/{name}/reconcile`, `POST /claims/{name}/release` | Advance one claim or start and complete reclaim |
