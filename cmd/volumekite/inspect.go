@@ -24,6 +24,7 @@ type verification struct {
 	Reclaims           int                        `json:"reclaims"`
 	BindingReceipts    int                        `json:"bindingReceipts"`
 	DeviceReceipts     int                        `json:"deviceReceipts"`
+	VersionedReceipts  int                        `json:"versionedReceipts"`
 	Capacity           []ledger.PoolUsage         `json:"capacity"`
 }
 
@@ -64,6 +65,7 @@ func summarize(state *ledger.State) (verification, error) {
 		Reclaims:           len(state.Reclaims),
 		BindingReceipts:    len(state.Bindings),
 		DeviceReceipts:     len(state.DeviceReceipts),
+		VersionedReceipts:  len(state.VersionedReceipts),
 	}
 	for _, claim := range state.Claims {
 		summary.Claims[claim.Phase]++

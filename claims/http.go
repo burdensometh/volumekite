@@ -56,7 +56,15 @@ func (a *API) routes() {
 	a.mux.HandleFunc("POST /v1/volumes/{name}/detach", withInput(a.controller.Detach))
 	a.mux.HandleFunc("GET /v1/volumes/{name}/data", a.read)
 	a.mux.HandleFunc("PUT /v1/volumes/{name}/data", a.write)
-	a.mux.HandleFunc("GET /v1/device-receipts/{name}", withName(a.controller.DeviceReceipt))
+	a.mux.HandleFunc("GET /v1/device-receipts/{name}", a.deviceReceipt)
+	a.mux.HandleFunc("GET /v1/device-receipts/{name}/versioned", withName(a.controller.VersionedReceipt))
+	a.mux.HandleFunc("POST /v1/device-receipts/{name}", a.applyDeviceOperation)
+	a.mux.HandleFunc("GET /v1/versioned-receipts/{name}", withName(a.controller.VersionedReceipt))
+	a.mux.HandleFunc("GET /v1/operation-receipts/{name}", withName(a.controller.VersionedReceipt))
+	a.mux.HandleFunc("PUT /v1/device-operations/{name}", a.applyDeviceOperation)
+	a.mux.HandleFunc("POST /v1/device-operations/{name}", a.applyDeviceOperation)
+	a.mux.HandleFunc("PUT /v1/operations/{name}", a.applyDeviceOperation)
+	a.mux.HandleFunc("POST /v1/operations/{name}", a.applyDeviceOperation)
 	a.mux.HandleFunc("POST /v1/tick", query(a.controller.Tick))
 	a.mux.HandleFunc("POST /v1/recover", query(a.controller.Recover))
 }
@@ -160,6 +168,46 @@ func (a *API) selectConsumer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.controller.SelectConsumer(r.PathValue("name"), selection.Node)
+	reply(w, result, err)
+}
+
+// deviceReceipt serves the legacy v1 physical receipt by default, preserving
+// the original operation result for old keys. ?view=versioned (or
+// ?version=2) returns the request-bound versioned receipt instead.
+func (a *API) deviceReceipt(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("name")
+	query := r.URL.Query()
+	view := query.Get("view")
+	if view == "" && query.Get("version") == "2" {
+		view = "versioned"
+	}
+	switch view {
+	case "", "v1", "legacy":
+		result, err := a.controller.DeviceReceipt(key)
+		reply(w, result, err)
+	case "versioned", "v2":
+		result, err := a.controller.VersionedReceipt(key)
+		reply(w, result, err)
+	default:
+		reply(w, nil, fmt.Errorf("%w: unknown receipt view %q", ledger.ErrInvalid, view))
+	}
+}
+
+// applyDeviceOperation submits a versioned Create/Delete operation under the
+// path key. Equivalent retries reuse the bound result; conflicting requests
+// receive 409 without a device action.
+func (a *API) applyDeviceOperation(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("name")
+	var input ledger.OperationRequest
+	if err := decode(w, r, &input); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	if err := pathName(&input.Key, key); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	result, err := a.controller.ApplyDeviceOperation(key, input)
 	reply(w, result, err)
 }
 

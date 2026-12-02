@@ -123,10 +123,11 @@ func (m *Manager) reclaimDevice(intent ledger.ReclaimIntent) (ledger.DeviceRecei
 		}
 	}
 	if intent.DeleteKey != "" {
-		remove, err = m.device.Delete(driver.DeleteRequest{Key: intent.DeleteKey, Device: intent.Volume})
+		outcome, err := m.ApplyDelete(driver.DeleteRequest{Key: intent.DeleteKey, Device: intent.Volume})
 		if err != nil {
 			return detach, remove, fmt.Errorf("reclaim delete %s: %w", intent.Volume, err)
 		}
+		remove = outcome.Receipt.Result
 	}
 	return detach, remove, nil
 }

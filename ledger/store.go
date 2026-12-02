@@ -60,7 +60,27 @@ func Open(directory string, options StoreOptions) (*Store, error) {
 	if options.Clock == nil {
 		options.Clock = time.Now
 	}
-	return &Store{path: directory, lock: lock, current: state, now: options.Clock, hook: options.Hook}, nil
+	store := &Store{path: directory, lock: lock, current: state, now: options.Clock, hook: options.Hook}
+	// Upgrade legacy v1 Create/Delete receipts into versioned request-bound
+	// receipts. The pass is idempotent and committed atomically; an
+	// interruption leaves the file at the previous snapshot and the next
+	// open resumes the same pass, with at most one receipt per key.
+	if state.NeedsReceiptUpgrade() {
+		if err := store.UpgradeReceipts(); err != nil {
+			store.Close()
+			return nil, err
+		}
+	}
+	return store, nil
+}
+
+// UpgradeReceipts persists the idempotent v1-to-versioned receipt upgrade as a
+// single ledger transaction. It is safe to call repeatedly.
+func (s *Store) UpgradeReceipts() error {
+	return s.Update("receipt.upgrade", "device-receipts", func(next *State) error {
+		next.UpgradeVersionedReceipts()
+		return nil
+	})
 }
 
 func (s *Store) Close() error {

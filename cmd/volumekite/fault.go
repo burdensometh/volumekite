@@ -18,7 +18,7 @@ var transactions = []string{
 	"node.create", "pool.create", "class.create", "static.reserve", "static.publish",
 	"claim.submit", "claim.consumer", "claim.wait", "reservation.create",
 	"binding.static", "binding.dynamic", "attach.begin", "detach.begin", "attach.publish",
-	"reclaim.begin", "reclaim.publish",
+	"reclaim.begin", "reclaim.publish", "receipt.upgrade", "operation.create", "operation.delete",
 }
 
 type faultSpec struct {

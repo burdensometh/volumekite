@@ -73,13 +73,14 @@ func (m *Manager) CompleteStatic(id string) (ledger.Volume, error) {
 	if intent.Key == "" {
 		return ledger.Volume{}, fmt.Errorf("%w: pending registration %q", ledger.ErrNotFound, id)
 	}
-	receipt, err := m.device.Create(driver.CreateRequest{
+	outcome, err := m.ApplyCreate(driver.CreateRequest{
 		Key:    intent.Key,
 		Layout: driver.Layout{ID: id, Bytes: intent.Spec.Bytes},
 	})
 	if err != nil {
 		return ledger.Volume{}, fmt.Errorf("create static device %s: %w", id, err)
 	}
+	receipt := outcome.Receipt.Result
 	v := ledger.Volume{
 		ID:        id,
 		Device:    receipt.Device,

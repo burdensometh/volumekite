@@ -39,6 +39,15 @@ func DecodeV1(reader io.Reader) (*State, error) {
 	if err := d.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return nil, errors.New("v1 state must contain one JSON document")
 	}
+	// Files written before the versioned-receipt upgrade omit the new
+	// collection; normalize it so the v1 decoder remains a reader of the
+	// native baseline format and the upgrade pass can populate it.
+	if state.VersionedReceipts == nil {
+		state.VersionedReceipts = make(map[string]VersionedReceipt)
+	}
+	if state.OperationReceipts == nil {
+		state.OperationReceipts = state.VersionedReceipts
+	}
 	if err := state.Validate(); err != nil {
 		return nil, fmt.Errorf("validate v1 state: %w", err)
 	}

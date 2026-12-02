@@ -221,6 +221,11 @@ type State struct {
 	Epochs            map[string]uint64           `json:"epochs"`
 	Reclaims          map[string]ReclaimIntent    `json:"reclaims"`
 	DeviceReceipts    map[string]DeviceReceipt    `json:"deviceReceipts"`
+	VersionedReceipts map[string]VersionedReceipt `json:"versionedReceipts"`
+	// OperationReceipts is an in-memory alias of VersionedReceipts for
+	// callers using the operation-receipt naming. It shares the same map and
+	// is not serialized separately; versionedReceipts is the persisted form.
+	OperationReceipts map[string]VersionedReceipt `json:"-"`
 	Bindings          map[string]BindingReceipt   `json:"bindings"`
 	ReleaseReceipts   map[string]ReclaimReceipt   `json:"releaseReceipts"`
 	AttachmentChanges map[string]AttachmentChange `json:"attachmentChanges"`

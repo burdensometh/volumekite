@@ -98,13 +98,14 @@ func (m *Manager) Complete(name string) error {
 	if r.Key == "" {
 		return fmt.Errorf("%w: reservation for %q", ledger.ErrNotFound, name)
 	}
-	receipt, err := m.device.Create(driver.CreateRequest{
+	outcome, err := m.ApplyCreate(driver.CreateRequest{
 		Key:    r.Key,
 		Layout: driver.Layout{ID: r.Volume, Bytes: r.Bytes},
 	})
 	if err != nil {
 		return fmt.Errorf("create device for claim %s: %w", name, err)
 	}
+	receipt := outcome.Receipt.Result
 	return m.store.Update("binding.dynamic", name, func(s *ledger.State) error {
 		if s.Reservations[name] != r {
 			return fmt.Errorf("%w: provision reservation changed", ledger.ErrConflict)

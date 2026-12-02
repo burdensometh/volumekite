@@ -17,13 +17,14 @@ func (s *State) Validate() error {
 	if s.Nodes == nil || s.Pools == nil || s.Classes == nil || s.Claims == nil ||
 		s.Volumes == nil || s.Reservations == nil || s.StaticIntents == nil ||
 		s.Attachments == nil || s.AttachIntents == nil || s.Epochs == nil ||
-		s.Reclaims == nil || s.DeviceReceipts == nil || s.Bindings == nil ||
-		s.ReleaseReceipts == nil || s.AttachmentChanges == nil || s.Events == nil {
+		s.Reclaims == nil || s.DeviceReceipts == nil || s.VersionedReceipts == nil ||
+		s.Bindings == nil || s.ReleaseReceipts == nil || s.AttachmentChanges == nil || s.Events == nil {
 		return invalid("v1 collections are required")
 	}
 	for _, check := range []func() error{
 		s.validateTopology, s.validateClaims, s.validateVolumes,
-		s.validateOperations, s.validateAttachments, s.validateReceipts, s.validateAttachmentChanges, s.validateEvents,
+		s.validateOperations, s.validateAttachments, s.validateReceipts,
+		s.validateVersionedReceipts, s.validateAttachmentChanges, s.validateEvents,
 	} {
 		if err := check(); err != nil {
 			return err
@@ -303,6 +304,26 @@ func (s *State) validateReceipts() error {
 			}
 		} else if v := s.Volumes[r.Volume]; v.Reclaim != r.Policy || r.Deleted != (v.Phase == Deleted) {
 			return invalid("bad release result on volume %q", r.Volume)
+		}
+	}
+	return nil
+}
+
+func (s *State) validateVersionedReceipts() error {
+	for key, r := range s.VersionedReceipts {
+		if key == "" || key != r.Key {
+			return invalid("invalid versioned receipt key %q", key)
+		}
+		// Version 2 is the current binding format; version 1 is accepted for
+		// receipts synthesized or authored by earlier fixtures.
+		if r.Version > VersionedReceiptVersion {
+			return invalid("unsupported versioned receipt version %d for %q", r.Version, key)
+		}
+		if err := r.validate(); err != nil {
+			return err
+		}
+		if legacy, ok := s.DeviceReceipts[key]; ok && legacy != r.Result {
+			return invalid("versioned receipt %q physical result disagrees with its device receipt", key)
 		}
 	}
 	return nil

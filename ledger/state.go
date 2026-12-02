@@ -9,6 +9,7 @@ import (
 const EventLimit = 256
 
 func NewState() *State {
+	versioned := make(map[string]VersionedReceipt)
 	return &State{
 		Version:           Version,
 		Nodes:             make(map[string]Node),
@@ -23,6 +24,8 @@ func NewState() *State {
 		Epochs:            make(map[string]uint64),
 		Reclaims:          make(map[string]ReclaimIntent),
 		DeviceReceipts:    make(map[string]DeviceReceipt),
+		VersionedReceipts: versioned,
+		OperationReceipts: versioned,
 		Bindings:          make(map[string]BindingReceipt),
 		ReleaseReceipts:   make(map[string]ReclaimReceipt),
 		AttachmentChanges: make(map[string]AttachmentChange),
@@ -48,6 +51,9 @@ func (s *State) Clone() *State {
 	out.Epochs = maps.Clone(s.Epochs)
 	out.Reclaims = maps.Clone(s.Reclaims)
 	out.DeviceReceipts = maps.Clone(s.DeviceReceipts)
+	out.VersionedReceipts = maps.Clone(s.VersionedReceipts)
+	// Keep the in-memory alias field sharing the cloned versioned map.
+	out.OperationReceipts = out.VersionedReceipts
 	out.Bindings = maps.Clone(s.Bindings)
 	out.ReleaseReceipts = maps.Clone(s.ReleaseReceipts)
 	out.AttachmentChanges = maps.Clone(s.AttachmentChanges)
